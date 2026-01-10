@@ -491,6 +491,42 @@ function UpgradePrompt({
   );
 }
 
+function ComplexityWarning({
+  reason,
+  onProceed,
+  onPlan,
+  onCancel,
+}: {
+  reason: string;
+  onProceed: () => void;
+  onPlan: () => void;
+  onCancel: () => void;
+}) {
+  useInput((input, key) => {
+    if (input === 'p' || input === 'P') onProceed();
+    else if (input === 'l' || input === 'L') onPlan();
+    else if (key.escape || input === 'c' || input === 'C') onCancel();
+  });
+
+  return (
+    <Box flexDirection="column" marginY={1} borderStyle="round" borderColor="yellow" paddingX={1}>
+      <Text color="yellow" bold>🔍 Complex Operation Detected</Text>
+      <Text> </Text>
+      <Text dimColor>{reason}</Text>
+      <Text> </Text>
+      <Text>This operation may affect multiple files or require careful planning.</Text>
+      <Text> </Text>
+      <Text color="cyan">How would you like to proceed?</Text>
+      <Text> </Text>
+      <Text>
+        <Text color="green">[P]</Text><Text>roceed directly  </Text>
+        <Text color="yellow">[L]</Text><Text>et me plan first  </Text>
+        <Text color="red">[C]</Text><Text>ancel</Text>
+      </Text>
+    </Box>
+  );
+}
+
 function SessionResumePrompt({
   session,
   onResume,
@@ -782,7 +818,8 @@ function TerminalChat() {
   const [confirmMode, setConfirmMode] = useState<boolean>(true); // Require confirmation for risky ops
 
   // Modal state
-  const [modalMode, setModalMode] = useState<'none' | 'model' | 'upgrade' | 'confirm' | 'session-resume'>('none');
+  const [modalMode, setModalMode] = useState<'none' | 'model' | 'upgrade' | 'confirm' | 'session-resume' | 'complexity-warning'>('none');
+  const [pendingComplexPrompt, setPendingComplexPrompt] = useState<{ prompt: MessageContent; complexity: { isComplex: boolean; reason?: string } } | null>(null);
   const [previousSession, setPreviousSession] = useState<{ projectName: string; lastAccessedAt: string; messageCount: number } | null>(null);
   const [pendingToolCall, setPendingToolCall] = useState<{ toolCall: ToolCall; resolve: (approved: boolean) => void } | null>(null);
   const [availableModels, setAvailableModels] = useState<ModelInfo[]>([]);
@@ -2451,13 +2488,14 @@ Example: /loop "Build a REST API" --max-iterations 50 --completion-promise "DONE
         setThinkingState(null);
         setStreamingResponse('');
         addMessage('error', formatError(error));
+        completedNaturally = true; // Error counts as "done" - don't show iteration warning
         break;
       }
     }
 
-    // Only show warning if we hit the limit without completing naturally
+    // Only show warning if we actually hit the iteration limit (not errors or natural completion)
     if (!completedNaturally) {
-      addMessage('system', `⚠️ Reached ${maxIterations} iterations limit. Task may be incomplete. Adjust with /config.`);
+      addMessage('system', `⚠️ Reached ${maxIterations} iterations limit. Task may be incomplete. Adjust with /set maxIterations <number>.`);
     }
 
     // Update context tokens after agent run
@@ -2552,6 +2590,16 @@ Example: /loop "Build a REST API" --max-iterations 50 --completion-promise "DONE
     if (trimmed.startsWith('/')) {
       await handleCommand(trimmed);
       return;
+    }
+
+    // In hybrid mode, check for complex operations
+    if (mode === 'hybrid') {
+      const complexity = detectComplexity(trimmed);
+      if (complexity.isComplex) {
+        setPendingComplexPrompt({ prompt: trimmed, complexity });
+        setModalMode('complexity-warning');
+        return;
+      }
     }
 
     // Save state for undo before modifying conversation
@@ -2712,6 +2760,46 @@ Example: /loop "Build a REST API" --max-iterations 50 --completion-promise "DONE
             addMessage('system', '✓ Starting fresh session');
             setModalMode('none');
             setPreviousSession(null);
+          }}
+        />
+      )}
+
+      {/* Modal: Complexity Warning */}
+      {modalMode === 'complexity-warning' && pendingComplexPrompt && (
+        <ComplexityWarning
+          reason={pendingComplexPrompt.complexity.reason || 'Complex operation detected'}
+          onProceed={async () => {
+            setModalMode('none');
+            const prompt = pendingComplexPrompt.prompt;
+            setPendingComplexPrompt(null);
+            
+            // Proceed with execution
+            saveUndoState();
+            addMessage('user', typeof prompt === 'string' ? prompt : JSON.stringify(prompt));
+            setIsProcessing(true);
+            try {
+              await runAgent(prompt);
+            } finally {
+              setIsProcessing(false);
+            }
+          }}
+          onPlan={() => {
+            setModalMode('none');
+            const prompt = pendingComplexPrompt.prompt;
+            setPendingComplexPrompt(null);
+            
+            // Switch to plan mode and proceed
+            setMode('plan');
+            addMessage('system', '📋 Switched to Plan mode - I\'ll describe what I would do without executing.');
+            saveUndoState();
+            addMessage('user', typeof prompt === 'string' ? prompt : JSON.stringify(prompt));
+            setIsProcessing(true);
+            runAgent(prompt).finally(() => setIsProcessing(false));
+          }}
+          onCancel={() => {
+            setModalMode('none');
+            setPendingComplexPrompt(null);
+            addMessage('system', 'Operation cancelled.');
           }}
         />
       )}
