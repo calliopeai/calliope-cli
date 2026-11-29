@@ -4,7 +4,7 @@ import {approvalDisplayText} from '../approvals/request.js';
 import type {SupervisionHealthEvidence} from '../supervision/types.js';
 
 export type WorkflowHudMode='agents'|'workflows'|'off';
-export interface WorkflowRow {id:string;label:string;active:boolean}
+export interface WorkflowRow {id:string;label:string;active:boolean;status?:string}
 export interface WorkflowSnapshot {
   id:string;revision:string;accountingRevision?:string;goalAccountingRevision?:string;status:string;summary:string;agents:WorkflowRow[];
 }
@@ -57,7 +57,7 @@ export function workflowSnapshot(progress:CoordinatorProgress):WorkflowSnapshot 
     const attempt=current?` · ${current.id} ${current.attempts}/${agent.escalationPolicy.maxRetries+1}`:'';
     const account=accounting?.status==='available'?accounting.accounts[agent.id]:undefined;
     const balance=account?` · left ${dollars(account.remaining.costNanos)}, ${account.remaining.tokens} tok${plan.agents.some(a=>a.parentId===agent.id)?' (subtree)':''}`:'';
-    return{id:agent.id,active:supervising||current?.status==='running',label:clean(`${agent.id} · ${agent.role} · ${status} · ${choice}${healthLabel}${attempt}${balance} · ${assigned.filter(task=>task.status==='completed').length}/${assigned.length} done${route?' · Smart '+route.profile+'/'+route.stage+' · '+(route.stage==='escalation'?'failed verification':'live capability/health/latency/cost'):''}`)};
+    return{id:agent.id,active:supervising||current?.status==='running',status,label:clean(`${agent.id} · ${agent.role} · ${status} · ${choice}${healthLabel}${attempt}${balance} · ${assigned.filter(task=>task.status==='completed').length}/${assigned.length} done${route?' · Smart '+route.profile+'/'+route.stage+' · '+(route.stage==='escalation'?'failed verification':'live capability/health/latency/cost'):''}`)};
   });
   const s=state.supervision,supervision=s?` · ${plan.supervision!.principle} · controller ${s.phase} ${s.rounds}/${plan.supervision!.maxRounds}${s.halt?' · '+s.halt.reason:''}`:'';
   const balance=accounting?.status==='available'?` · accounted ${dollars(accounting.run.accounted.costNanos)}/${dollars(accounting.run.limit.costNanos)} · left ${accounting.run.remaining.tokens} tok · pending ${accounting.run.requests.pending}, unknown ${accounting.run.requests.unknown}${accounting.exceeded?' · reservation exceeded':''}`:accounting?' · budget unavailable':` · limit $${plan.limits.costBudgetUsd}`;
