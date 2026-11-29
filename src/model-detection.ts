@@ -1,4 +1,4 @@
-import { chatGPTSelected, chatGPTAccountKey, chatGPTModels } from './providers/chatgpt.js';
+import { chatGPTSelected, chatGPTAccountKey, chatGPTModels, clearChatGPTModelsCache } from './providers/chatgpt.js';
 /**
  * Calliope CLI - Model Detection
  *
@@ -1065,6 +1065,9 @@ function formatSize(bytes: number): string {
  * Clear model cache for a provider
  */
 export function clearModelCache(provider?: LLMProvider): void {
+  if (!provider || provider === 'openai') {
+    clearChatGPTModelsCache();
+  }
   if (provider) {
     modelCache.delete(provider);
     previousDiscovery.delete(provider);

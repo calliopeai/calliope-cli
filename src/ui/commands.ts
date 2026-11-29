@@ -59,6 +59,7 @@ export const COMMAND_NAMES = [
   '/tools',
   '/run',
   '/orchestrate',
+  '/panel',
   '/brain',
   '/kg',
   '/improve',
@@ -1132,6 +1133,49 @@ Stop a running loop with /loop stop`);
       } else {
         ctx.addMessage('error', `Failed to restore: checkpoint index ${idx} not found for ${restorePath}`);
       }
+      break;
+    }
+
+    case '/panel': {
+      const rest = cmd.slice(command.length).trim();
+      if (!rest || rest === 'help' || rest === '--help') {
+        ctx.addMessage('system',
+          'Multi-model agent panel (live discovery, zero hardcoded models):\n' +
+          '  /panel discover [query]          — search live models across configured providers\n' +
+          '  /panel <m1, m2, ...> -- <goal>   — resolve models and stage a panel orchestration plan\n' +
+          '  Example: /panel neon, astra -- review our auth architecture',
+        );
+        break;
+      }
+      const { discoverModelsAcrossProviders, buildAgentPanelPlan } = await import('../self-config.js');
+      if (parts[1]?.toLowerCase() === 'discover') {
+        const query = rest.slice('discover'.length).trim() || undefined;
+        const { matches, configuredProviders } = await discoverModelsAcrossProviders(query, ctx.signal);
+        if (matches.length === 0) {
+          ctx.addMessage('system', query
+            ? `No live models matched "${query}" across [${configuredProviders.join(', ') || 'none'}].`
+            : `No live models discovered across [${configuredProviders.join(', ') || 'none'}].`);
+        } else {
+          const lines = matches.slice(0, 20).map(m =>
+            `  - ${m.provider}:${m.model.id}${m.model.name && m.model.name !== m.model.id ? ` (${m.model.name})` : ''}`
+          );
+          ctx.addMessage('system', `Matched ${matches.length} live model(s):\n${lines.join('\n')}`);
+        }
+        break;
+      }
+      const sepIdx = rest.indexOf('--');
+      const modelsPart = (sepIdx >= 0 ? rest.slice(0, sepIdx) : rest).trim();
+      const goal = (sepIdx >= 0 ? rest.slice(sepIdx + 2) : '').trim() || 'Evaluate and advise on the current workspace';
+      const requestedModels = modelsPart.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+      const panelMode = ctx.mode === 'work' ? 'work' : ctx.mode === 'plan' ? 'plan' : 'review';
+      const built = await buildAgentPanelPlan({
+        goal,
+        models: requestedModels,
+        cwd: process.cwd(),
+        mode: panelMode,
+        signal: ctx.signal,
+      });
+      ctx.addMessage(built.ok ? 'system' : 'error', built.message);
       break;
     }
 

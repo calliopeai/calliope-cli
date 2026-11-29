@@ -309,7 +309,8 @@ function supportsBedrockCaching(model: string): boolean {
     },
   };
 
-  const useCachePoints = supportsBedrockCaching(model);
+  const systemChars = system.reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0);
+  const useCachePoints = supportsBedrockCaching(model) && (systemChars >= 2048 || tools.length >= 3 || bedrockMessages.length >= 6);
   if (useCachePoints && bedrockMessages.length >= 2) {
     for (let i = bedrockMessages.length - 1; i >= 0; i--) {
       const msg = bedrockMessages[i]!;

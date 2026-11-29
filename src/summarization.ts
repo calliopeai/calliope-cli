@@ -192,8 +192,8 @@ export function findSafeSplitPoint(messages: LLMMessage[], targetIndex: number):
       while (nextIndex < messages.length && messages[nextIndex]!.role === 'tool') {
         nextIndex++;
       }
-      // If we'd split in the middle of tool results, move split point after them
-      if (nextIndex > splitIndex + 1 && targetIndex < nextIndex) {
+      // If we'd split in the middle of tool results (not cleanly before the assistant message), move split point after them
+      if (nextIndex > splitIndex + 1 && targetIndex > splitIndex && targetIndex < nextIndex) {
         splitIndex = nextIndex;
       }
       break;

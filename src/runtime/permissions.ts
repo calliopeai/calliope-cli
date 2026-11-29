@@ -90,11 +90,9 @@ export async function resolvePermission(call: ToolCall, context: PermissionConte
         if (answer !== 'allow' && (!context.approvals || !request.reusable || answer === 'allow_session' && !context.sessionId))
           return record('deny', 'confirmation', 'This operation requires approval once; a reusable grant is unavailable.');
       }
-      if (!cached) {
-        if (describeApproval(call, context.cwd).key !== request.key) return record('deny', 'confirmation', 'Operation, project or policy changed during approval; retry with the current scope.');
-        const deniedAfterWait = await gates(); if (deniedAfterWait) return deniedAfterWait;
-        if (describeApproval(call, context.cwd).key !== request.key) return record('deny', 'confirmation', 'Operation, project or policy changed during checks; retry.');
-      }
+      if (describeApproval(call, context.cwd).key !== request.key) return record('deny', 'confirmation', 'Operation, project or policy changed during approval; retry with the current scope.');
+      const deniedAfterWait = await gates(); if (deniedAfterWait) return deniedAfterWait;
+      if (describeApproval(call, context.cwd).key !== request.key) return record('deny', 'confirmation', 'Operation, project or policy changed during checks; retry.');
       if (context.sessionId !== initialSessionId) return record('deny', 'confirmation', 'Session changed during checks; retry in the active session.');
       if (cached && context.approvals?.find(request, context.sessionId)?.id !== cached.id)
         return record('deny', 'confirmation', 'Saved approval expired or was revoked; retry for a new decision.');

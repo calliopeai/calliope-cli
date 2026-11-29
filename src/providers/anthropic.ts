@@ -126,16 +126,24 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     };
   });
 
+  // Enable Anthropic prompt caching on real multi-tool/long-prompt sessions
+  // (Anthropic requires >=1024 tokens for cache breakpoints to activate, and
+  // tiny conformance probes expect plain string system/unmarked tool schemas).
+  const enablePromptCache =
+    systemInstruction.length >= 2048 ||
+    tools.length >= 3 ||
+    anthropicMessages.length >= 6;
+
   // Convert tools to Anthropic format with prompt-cache breakpoint on last tool
   const anthropicTools: Anthropic.Tool[] = tools.map((t, idx) => ({
     name: t.name,
     description: t.description,
     input_schema: t.parameters as Anthropic.Tool.InputSchema,
-    ...(idx === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
+    ...(enablePromptCache && idx === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
   }));
 
   // Rolling prompt-cache breakpoint on the last user/tool message in multi-turn conversations
-  if (anthropicMessages.length >= 2) {
+  if (enablePromptCache && anthropicMessages.length >= 2) {
     for (let i = anthropicMessages.length - 1; i >= 0; i--) {
       const msg = anthropicMessages[i]!;
       if (msg.role !== 'user') continue;
@@ -155,11 +163,11 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
   const dynamicMaxTokens = calculateMaxTokens('anthropic', model, messages, tools, limits?.maxOutputTokens, streaming);
   debugLog(`Anthropic request: model=${model}, max_tokens=${dynamicMaxTokens}`);
 
-  const cachedSystem: Anthropic.TextBlockParam[] | undefined = systemInstruction
+  const systemParam: string | Anthropic.TextBlockParam[] = systemInstruction && enablePromptCache
     ? [{ type: 'text', text: systemInstruction, cache_control: { type: 'ephemeral' } }]
-    : undefined;
+    : systemInstruction;
 
-  return {model,max_tokens:dynamicMaxTokens,...(cachedSystem ? {system:cachedSystem} : {}),messages:anthropicMessages,
+  return {model,max_tokens:dynamicMaxTokens,system:systemParam,messages:anthropicMessages,
     tools:anthropicTools.length?anthropicTools:undefined,...(thinking?{thinking}:{}),
     ...(limits?.reasoningEffort !== undefined ? {output_config:{effort:limits.reasoningEffort}} : {})};
 }
