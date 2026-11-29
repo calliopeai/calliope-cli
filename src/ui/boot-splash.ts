@@ -16,6 +16,7 @@ export const BRAND_COLORS = {
   primary: '#4086dd',
   accent: '#3abced',
   teal: '#0af0cf',
+  tealShadow: '#0d6b73',
   text: '#e6e8ee',
   muted: '#7d8496',
   divider: '#3b4661',
@@ -60,16 +61,14 @@ const WORDMARK_ART = [
   ' ╚═════╝╚═╝  ╚═╝╚══════╝╚══════╝╚═╝ ╚═════╝ ╚═╝     ╚══════╝',
 ];
 
-// 6-row high-resolution Unicode Braille rendering of the Calliope Muse & Tablet
-// (rasterized directly from the Calliope Muse sculpture; 2x4 subpixels per cell).
-// Empty braille cells (U+2800) are rendered as spaces for crisp alignment.
-const MUSE_ART = [
-  '      ⠷⢵⣕⣅⢊⢐⠆   ',
-  '      ⠈⠙⠏⡮⣗⣆⣀   ',
-  '     ⣠⢲⡼⣲⣿⣾⢟⣏⣳⣕⠄',
-  '⠐⢖⣄⢀⣰⡯⣾⡯⣯⣷⢿⢝⣼⢞⡮⠊',
-  ' ⢴⢑⢧⣻⢼⣕⣏⡗⡏⡎⣞⢯⡯⠍⡆',
-  '  ⠈⠊⢊⢌⢢⢣⢫⡛⡛⠟⠯⡫⠪⠃',
+// 6-row "AI" + trademark lockup matching CALLIOPE typography (electric teal accent)
+const AI_ART = [
+  ' █████╗ ██╗ ™',
+  '██╔══██╗██║  ',
+  '███████║██║  ',
+  '██╔══██║██║  ',
+  '██║  ██║██║  ',
+  '╚═╝  ╚═╝╚═╝  ',
 ];
 
 const SHADOW_CHARS = new Set(['╗', '╔', '═', '║', '╚', '╝']);
@@ -79,8 +78,8 @@ export interface BootSplashOptions {
   width?: number;
   /** Override detected color depth (useful for tests & HTML preview). */
   depth?: ColorDepth;
-  /** Show the stippled Muse & tablet motif on wide terminals (default: true). */
-  showMuse?: boolean;
+  /** Show the geometric Calliope emblem on wide terminals (default: true). */
+  showEmblem?: boolean;
 }
 
 export interface BootFooterOptions {
@@ -153,7 +152,7 @@ interface CompositeCell {
   dim?: boolean;
 }
 
-function buildStandardGrid(includeMuse: boolean): CompositeCell[][] {
+function buildStandardGrid(includeEmblem: boolean): CompositeCell[][] {
   const rows = WORDMARK_ART.length;
   const grid: CompositeCell[][] = [];
 
@@ -162,30 +161,31 @@ function buildStandardGrid(includeMuse: boolean): CompositeCell[][] {
     // 2-space left margin
     row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
 
-    // 1) Emblem
-    const embLine = EMBLEM_ART[r] ?? '';
-    const embZone = EMBLEM_ZONES[r] ?? '';
-    for (let c = 0; c < embLine.length; c++) {
-      const ch = embLine[c]!;
-      const z = embZone[c] ?? ' ';
-      let hex: string = BRAND_COLORS.primary;
-      let bold = false;
-      if (z === 'P') {
-        hex = BRAND_COLORS.text;
-        bold = true;
-      } else if (z === 'T') {
-        hex = BRAND_COLORS.teal;
-        bold = true;
-      } else if (z === 'R') {
-        hex = brandGradientHex(c / Math.max(1, embLine.length - 1) * 0.5);
+    // 1) Optional Emblem (wide terminals >= 96 cols)
+    if (includeEmblem) {
+      const embLine = EMBLEM_ART[r] ?? '';
+      const embZone = EMBLEM_ZONES[r] ?? '';
+      for (let c = 0; c < embLine.length; c++) {
+        const ch = embLine[c]!;
+        const z = embZone[c] ?? ' ';
+        let hex: string = BRAND_COLORS.primary;
+        let bold = false;
+        if (z === 'P') {
+          hex = BRAND_COLORS.text;
+          bold = true;
+        } else if (z === 'T') {
+          hex = BRAND_COLORS.teal;
+          bold = true;
+        } else if (z === 'R') {
+          hex = brandGradientHex((c / Math.max(1, embLine.length - 1)) * 0.5);
+        }
+        row.push({ ch, hex, bold });
       }
-      row.push({ ch, hex, bold });
+      // 2-space gap between emblem and wordmark
+      row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
     }
 
-    // 2-space gap
-    row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
-
-    // 2) Wordmark
+    // 2) CALLIOPE wordmark (#4086dd -> #3abced gradient)
     const wordLine = WORDMARK_ART[r] ?? '';
     const wordLen = Math.max(1, wordLine.length - 1);
     for (let c = 0; c < wordLine.length; c++) {
@@ -195,32 +195,23 @@ function buildStandardGrid(includeMuse: boolean): CompositeCell[][] {
       } else if (SHADOW_CHARS.has(ch)) {
         row.push({ ch, hex: BRAND_COLORS.shadow, dim: true });
       } else {
-        row.push({ ch, hex: brandGradientHex(c / wordLen) });
+        row.push({ ch, hex: brandGradientHex((c / wordLen) * 0.72) });
       }
     }
 
-    // 3) Optional high-res Braille Muse & glowing teal tablet on wide terminals
-    if (includeMuse) {
-      row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' }, { ch: ' ', hex: '' });
-      const museLine = MUSE_ART[r] ?? '';
-      const museCols = Math.max(1, museLine.length - 1);
-      const v = r / Math.max(1, rows - 1);
-      for (let c = 0; c < museLine.length; c++) {
-        const ch = museLine[c]!;
-        if (ch === ' ' || ch === '\u2800') {
-          row.push({ ch: ' ', hex: '' });
-          continue;
-        }
-        const u = c / museCols;
-        // Glowing teal tablet hotspot (lower-left of sculpture, matching calliope-intro.html)
-        const hd = Math.hypot(u - 0.16, v - 0.72);
-        if (hd < 0.28) {
-          row.push({ ch, hex: BRAND_COLORS.teal, bold: hd < 0.18 });
-        } else {
-          // Classical blue -> cyan -> soft highlight across the sculpture
-          const t = Math.min(1, (1 - u) * 0.65 + (1 - v) * 0.25);
-          row.push({ ch, hex: brandGradientHex(t) });
-        }
+    // 3) "AI ™" lockup in electric teal (#0af0cf)
+    row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
+    const aiLine = AI_ART[r] ?? '';
+    for (let c = 0; c < aiLine.length; c++) {
+      const ch = aiLine[c]!;
+      if (ch === ' ') {
+        row.push({ ch: ' ', hex: '' });
+      } else if (ch === '™') {
+        row.push({ ch, hex: BRAND_COLORS.muted });
+      } else if (SHADOW_CHARS.has(ch)) {
+        row.push({ ch, hex: BRAND_COLORS.tealShadow, dim: true });
+      } else {
+        row.push({ ch, hex: BRAND_COLORS.teal, bold: true });
       }
     }
 
@@ -245,9 +236,9 @@ export function renderBootSplashFrame(
   const p = Math.max(0, Math.min(1, progress));
   const useColor = depth !== 'none';
 
-  // Narrow terminal fallback (< 78 cols): crisp 2-line emblem + wordmark badge
+  // Narrow terminal fallback (< 78 cols): crisp 2-line emblem + CALLIOPE AI™ badge
   if (width < 78) {
-    const badge = '◈ CALLIOPE';
+    const badge = '◈ CALLIOPE AI™';
     const resolved = p >= 1
       ? badge
       : badge
@@ -263,13 +254,17 @@ export function renderBootSplashFrame(
     if (!useColor) {
       return [`  ${resolved}`, '  Secure Private Intelligence'];
     }
-    const line1 = `  ${fg(BRAND_COLORS.teal, depth)}${BOLD}${resolved.slice(0, 1)}${RESET}${fg(BRAND_COLORS.accent, depth)}${BOLD}${resolved.slice(1)}${RESET}`;
+    const line1 =
+      `  ${fg(BRAND_COLORS.teal, depth)}${BOLD}${resolved.slice(0, 1)}${RESET}` +
+      `${fg(BRAND_COLORS.accent, depth)}${BOLD}${resolved.slice(1, 10)}${RESET}` +
+      `${fg(BRAND_COLORS.teal, depth)}${BOLD}${resolved.slice(10, 13)}${RESET}` +
+      `${fg(BRAND_COLORS.muted, depth)}${resolved.slice(13)}${RESET}`;
     const line2 = `  ${fg(BRAND_COLORS.muted, depth)}Secure Private Intelligence${RESET}`;
     return [line1, line2];
   }
 
-  const includeMuse = (options.showMuse ?? true) && width >= 98;
-  const grid = buildStandardGrid(includeMuse);
+  const includeEmblem = (options.showEmblem ?? true) && width >= 96;
+  const grid = buildStandardGrid(includeEmblem);
   const totalCols = grid[0]?.length ?? 1;
   const tick = Math.floor(p * 30);
 

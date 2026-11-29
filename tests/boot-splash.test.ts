@@ -18,28 +18,28 @@ describe('boot-splash', () => {
     expect(brandGradientHex(1)).toBe(BRAND_COLORS.teal);
   });
 
-  it('renders wide layout with Emblem, CALLIOPE wordmark, and Braille Muse', () => {
+  it('renders wide layout with Emblem, CALLIOPE AI™ wordmark', () => {
     const lines = renderBootSplashFrame({ width: 110, depth: 'truecolor' }, 1);
     expect(lines).toHaveLength(6);
     const plain = lines.map(stripAnsi).join('\n');
-    expect(plain).toContain('██');
-    expect(plain).toContain('⠷⢵⣕');
+    expect(plain).toContain('▄▄████▄▄');
+    expect(plain).toContain('™');
     expect(lines.join('\n')).toContain('\x1b[38;2;');
   });
 
-  it('renders standard layout without Muse when width is 84', () => {
+  it('renders standard layout with CALLIOPE AI™ without emblem when width is 84', () => {
     const lines = renderBootSplashFrame({ width: 84, depth: 'truecolor' }, 1);
     expect(lines).toHaveLength(6);
     const plain = lines.map(stripAnsi).join('\n');
-    expect(plain).toContain('██');
-    expect(plain).not.toContain('⠷⢵⣕');
+    expect(plain).toContain('™');
+    expect(plain).not.toContain('▄▄████▄▄');
   });
 
   it('renders compact 2-line badge on narrow terminals (< 78 cols)', () => {
     const lines = renderBootSplashFrame({ width: 64, depth: 'truecolor' }, 1);
     expect(lines).toHaveLength(2);
     const plain = lines.map(stripAnsi).join('\n');
-    expect(plain).toContain('CALLIOPE');
+    expect(plain).toContain('CALLIOPE AI™');
     expect(plain).toContain('Secure Private Intelligence');
   });
 
