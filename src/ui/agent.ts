@@ -111,18 +111,18 @@ export function validateAndRepairMessagesImpl(ctx: AgentContext): boolean {
   const messages = ctx.llmMessages.current;
   let repaired = false;
 
+  // Build O(1) lookup of existing tool result IDs instead of O(N^2) slice().some()
+  const existingToolResults = new Set<string>();
+  for (const m of messages) {
+    if (m.role === 'tool' && m.toolCallId) existingToolResults.add(m.toolCallId);
+  }
+
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!;
     if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
-      // Check that each tool_use has a corresponding tool_result
       for (const toolCall of msg.toolCalls) {
-        const hasResult = messages.slice(i + 1).some(
-          m => m.role === 'tool' && m.toolCallId === toolCall.id
-        );
-        if (!hasResult) {
-          // Add a placeholder tool_result for the missing tool call
+        if (!existingToolResults.has(toolCall.id)) {
           ctx.debugLog('repair', 'Adding missing tool_result for', toolCall.id);
-          // Find the right position to insert (right after this assistant message or after existing tool results)
           let insertPos = i + 1;
           while (insertPos < messages.length && messages[insertPos]!.role === 'tool') {
             insertPos++;
@@ -132,6 +132,7 @@ export function validateAndRepairMessagesImpl(ctx: AgentContext): boolean {
             content: '[Error: Tool execution was interrupted. Please retry.]',
             toolCallId: toolCall.id,
           });
+          existingToolResults.add(toolCall.id);
           repaired = true;
         }
       }
@@ -139,7 +140,7 @@ export function validateAndRepairMessagesImpl(ctx: AgentContext): boolean {
   }
 
   if (repaired) {
-    ctx.addMessage('system', '🔧 Repaired corrupted message history (missing tool results).');
+    ctx.addMessage('system', 'Repaired corrupted message history (missing tool results).');
   }
   return repaired;
 }
@@ -148,9 +149,10 @@ const surfacedWarnings = new Set<string>();
 
 let previousTurnMode: string | null = null;
 
-/** Test seam: clear the plan-to-work transition tracking. */
+/** Test seam: clear the plan-to-work transition tracking and warning cache. */
 export function _resetModeTracking(): void {
   previousTurnMode = null;
+  surfacedWarnings.clear();
 }
 
 export async function runAgentImpl(ctx: AgentContext, content: MessageContent): Promise<boolean> {
@@ -193,10 +195,28 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
   let lastResponseCost: number | undefined;
   const blocked = new Set<string>();
   const toolProgress = new ToolProgress();
-  const showToolProgress = () => ctx.setActivityState(toolProgress.snapshot());
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastProgressFlush = 0;
+  const PROGRESS_THROTTLE_MS = 100;
+  const showToolProgress = (immediate = false) => {
+    const now = Date.now();
+    if (immediate || now - lastProgressFlush >= PROGRESS_THROTTLE_MS) {
+      if (progressTimer) { clearTimeout(progressTimer); progressTimer = undefined; }
+      lastProgressFlush = now;
+      ctx.setActivityState(toolProgress.snapshot());
+    } else if (!progressTimer) {
+      progressTimer = setTimeout(() => {
+        progressTimer = undefined;
+        lastProgressFlush = Date.now();
+        if (!ctx.signal?.aborted) ctx.setActivityState(toolProgress.snapshot());
+      }, PROGRESS_THROTTLE_MS - (now - lastProgressFlush));
+    }
+  };
   const failed = ctx.ledger?.getFailedApproachesMessage();
   if (failed) ctx.llmMessages.current.push({ role: 'user', content: failed });
+  ctx.circuitBreaker?.beginTurn();
   const clearDisplay = () => {
+    if (progressTimer) { clearTimeout(progressTimer); progressTimer = undefined; }
     toolProgress.clear();
     flusher?.destroy();
     ctx.setThinkingState(null);
@@ -240,11 +260,6 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
           maxIterations: isFiniteIterationLimit(maxIterations) ? maxIterations : undefined });
         ctx.setActivityState({ action: index === 1 ? 'Analyzing request' : 'Processing', target: `iteration ${index}`, startTime: Date.now() });
         ctx.llmMessages.current = summarization.validateMessageHistory(ctx.llmMessages.current);
-        const context = estimateContextUsage(request.provider, request.model, ctx.llmMessages.current, request.tools);
-        if (context.needsSummarization) {
-          const compact = summarization.summarizeConversation(ctx.llmMessages.current, { maxTokens: Math.floor(context.limit * 0.6) });
-          if (compact.summarizedCount > 0) ctx.llmMessages.current = compact.messages;
-        }
         // Mode directives are transient; compaction never writes them into history.
         let messages = [...ctx.llmMessages.current];
         if (ctx.mode === 'plan') messages.push({ role: 'system', content:
@@ -262,7 +277,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       },
       onCompression: result => {
         ctx.setContextTokens(ctx.estimateContextTokens());
-        ctx.addMessage('system', `🔄 Auto-compressed ${result.summarizedCount} messages using ${result.method} (${Math.round(result.originalTokens / 1000)}K → ${Math.round(result.compressedTokens / 1000)}K tokens)`);
+        ctx.addMessage('system', `Auto-compressed ${result.summarizedCount} messages using ${result.method} (${Math.round(result.originalTokens / 1000)}K → ${Math.round(result.compressedTokens / 1000)}K tokens)`);
       },
       onStreamReset: () => {
         flusher?.destroy(); flusher = createStreamFlusher(delta => { if (!ctx.signal?.aborted) ctx.setStreamingResponse(prev => prev + delta); });
@@ -278,8 +293,14 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       onUsage: (response, request, cost) => {
         lastResponseCost = response.usage ? cost : undefined;
         if (!response.usage) return;
-        const { inputTokens, outputTokens } = response.usage;
-        ctx.setStats(s => ({ ...s, inputTokens: s.inputTokens + inputTokens, outputTokens: s.outputTokens + outputTokens, cost: s.cost + cost }));
+        const { inputTokens, outputTokens, cacheReadInputTokens = 0 } = response.usage;
+        ctx.setStats(s => ({
+          ...s,
+          inputTokens: s.inputTokens + inputTokens,
+          outputTokens: s.outputTokens + outputTokens,
+          cachedTokens: (s.cachedTokens ?? 0) + cacheReadInputTokens,
+          cost: s.cost + cost,
+        }));
         ctx.ledger?.recordTokens(inputTokens, outputTokens, cost);
         storage.recordCost(cost, request.provider, sessionId);
       },
@@ -297,7 +318,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
             content: response.content, timestamp: new Date() });
           ctx.setBreakerHealth?.(ctx.circuitBreaker.getHealth());
           if (breaker.tripped) {
-            ctx.addMessage('system', `⚠️ Circuit breaker tripped: ${breaker.breaker}\n${breaker.message}\n\nUse /breaker resume to continue, /breaker status for details.`);
+            ctx.addMessage('system', `[!] Circuit breaker tripped: ${breaker.breaker}\n${breaker.message}\n\nUse /breaker resume to continue, /breaker status for details.`);
             runErrorSummary = breaker.message;
             return 'stop';
           }
@@ -357,12 +378,12 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
         ctx.ledger?.recordAction(call.name, args, result.isError ? 'error' : 'ok', result.isError ? result.result : undefined);
         if (call.name === 'think' && !result.isError) ctx.addMessage('tool', output?.record.content ?? approvalDisplayText(String(args.thought || '')), false, output);
         else if (call.name === 'ask_question' && !result.isError) {
-          let question = `❓ ${String(args.question || '')}`;
+          let question = `[?] ${String(args.question || '')}`;
           if (typeof args.context === 'string') question += `\n   ${args.context}`;
           if (Array.isArray(args.options)) question += '\n' + args.options.map((o, i) => `   ${i + 1}. ${o}`).join('\n');
           ctx.addMessage('assistant', question);
         } else if (call.name === 'create_plan' && !result.isError) {
-          let plan = `📋 Plan: ${String(args.title || 'Plan')}\n`;
+          let plan = `Plan: ${String(args.title || 'Plan')}\n`;
           if (typeof args.reasoning === 'string') plan += `\n   ${args.reasoning}\n`;
           if (Array.isArray(args.steps)) plan += '\n' + args.steps.map((step, i) => `   ${i + 1}. [ ] ${step}`).join('\n');
           ctx.addMessage('assistant', plan + '\n\n   Switch to work mode (Shift+Tab) and reply to execute, or give feedback to revise.');
@@ -459,7 +480,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
 
       completedIterations = i + 1;
       ctx.setLoopIteration(completedIterations);
-      ctx.addMessage('system', `🔄 Loop iteration ${formatIterationProgress(completedIterations, maxIter)}`);
+      ctx.addMessage('system', `Loop iteration ${formatIterationProgress(completedIterations, maxIter)}`);
 
       // First iteration: send original prompt. Subsequent: send continuation.
       const iterationPrompt = i === 0
@@ -516,7 +537,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
 
     if (loopOutcome === 'running') {
       if (completionPromise) {
-        ctx.addMessage('system', `⚠️ Loop stopped after ${completedIterations} iteration${completedIterations === 1 ? '' : 's'} without matching completion promise "${completionPromise}".`);
+        ctx.addMessage('system', `[!] Loop stopped after ${completedIterations} iteration${completedIterations === 1 ? '' : 's'} without matching completion promise "${completionPromise}".`);
       } else {
         ctx.addMessage('system', `✅ Loop completed ${completedIterations} iteration${completedIterations === 1 ? '' : 's'}.`);
       }

@@ -280,41 +280,45 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'configure',
-    description: `Read, set, or list Calliope configuration options. Use this when the user asks to change settings, switch themes, providers, models, or any preference through natural conversation. Always use action "list" first if you need to show available options.
-
-CONFIGURABLE SETTINGS:
-- defaultProvider: AI provider (anthropic, google, openai, together, openrouter, groq, fireworks, mistral, ollama, huggingface, deepseek, xai, cerebras, bedrock, auto)
-- defaultModel: Model name string (provider-specific, e.g. "claude-sonnet-4-6", "gemini-2.0-flash", "gpt-4o")
-- maxIterations: Max agent loop iterations (0 = unlimited)
-- maxIterationTime: Max seconds per iteration (0 = no limit, default: 600)
-- autoSaveHistory: Auto-save session history (true/false)
-- autoUpgrade: Check for updates on startup (true/false)
-- collapseTools: Auto-collapse tool output (true/false)
-- toolDisplayLimit: Show last N tools expanded (0 = all)
-- diffStyle: Diff display format (inline, unified, side-by-side)
-- circuitBreakersEnabled: Safety circuit breakers (true/false)
-- sandboxMode: Code execution sandbox (auto, native, docker, off)
-- sessionLogLimit: Cap retained session log items (0 = unlimited)`,
+    description: 'Read, set, or list Calliope configuration options. Also supports action "discover" to search live models across configured providers by fuzzy name and action "panel" to build a multi-model agent panel orchestration plan.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          description: 'Action to perform: "get" reads a setting, "set" changes a setting, "list" shows available options for a category',
-          enum: ['get', 'set', 'list'],
+          description: 'Action: "get", "set" (including routing.*), "list", "discover", or "panel"',
+          enum: ['get', 'set', 'list', 'discover', 'panel'],
         },
         key: {
           type: 'string',
-          description: 'Config key name (for get/set actions)',
+          description: 'Config key name for get/set actions (supports defaultProvider, defaultModel, routing.enabled, routing.preferredProviders)',
         },
         value: {
           type: 'string',
-          description: 'New value to set (for set action). Use "true"/"false" for booleans, numbers as strings.',
+          description: 'New value to set (for set action). Use "true"/"false" for booleans, numbers as strings, comma-separated lists for arrays.',
         },
         category: {
           type: 'string',
           description: 'Category to list options for (for list action): providers, layouts, all',
           enum: ['providers', 'layouts', 'all'],
+        },
+        query: {
+          type: 'string',
+          description: 'Fuzzy model or provider search query for discover action',
+        },
+        models: {
+          type: 'array',
+          description: 'Requested model names or aliases for panel action',
+          items: { type: 'string' },
+        },
+        goal: {
+          type: 'string',
+          description: 'Objective or topic for the multi-model agent panel (for panel action)',
+        },
+        mode: {
+          type: 'string',
+          description: 'Panel execution mode (for panel action): review, plan, or work',
+          enum: ['review', 'plan', 'work'],
         },
       },
       required: ['action'],
@@ -630,8 +634,40 @@ export async function executeTool(
 
       case 'configure': {
         const action = args.action as string;
-        if (!action || !['get', 'set', 'list'].includes(action)) {
-          return { toolCallId: id, result: 'Error: action must be "get", "set", or "list"', isError: true };
+        if (!action || !['get', 'set', 'list', 'discover', 'panel'].includes(action)) {
+          return { toolCallId: id, result: 'Error: action must be "get", "set", "list", "discover", or "panel"', isError: true };
+        }
+
+        if (action === 'discover') {
+          const { discoverModelsAcrossProviders } = await import('./self-config.js');
+          const query = typeof args.query === 'string' ? args.query : undefined;
+          const { matches, configuredProviders } = await discoverModelsAcrossProviders(query, signal);
+          if (matches.length === 0) {
+            result = query
+              ? `No live models matched "${query}" across configured providers (${configuredProviders.join(', ') || 'none'}).`
+              : `No live models discovered across configured providers (${configuredProviders.join(', ') || 'none'}).`;
+          } else {
+            const top = matches.slice(0, 20);
+            result = [
+              `Discovered ${matches.length} matching model(s) across [${configuredProviders.join(', ')}]${query ? ` for "${query}"` : ''}:`,
+              ...top.map(m => `  - ${m.provider}:${m.model.id}${m.model.name && m.model.name !== m.model.id ? ` (${m.model.name})` : ''}${m.model.contextLength ? ` · ${Math.round(m.model.contextLength / 1000)}K ctx` : ''}`),
+              ...(matches.length > top.length ? [`  ... (${matches.length - top.length} more)`] : []),
+            ].join('\n');
+          }
+          break;
+        }
+
+        if (action === 'panel') {
+          const { buildAgentPanelPlan } = await import('./self-config.js');
+          const rawModels = Array.isArray(args.models) ? args.models.map(String) : [];
+          const goal = typeof args.goal === 'string' && args.goal.trim() ? args.goal.trim() : 'Evaluate and advise on the requested task';
+          const panelMode = args.mode === 'plan' || args.mode === 'work' ? args.mode : 'review';
+          const built = await buildAgentPanelPlan({ goal, models: rawModels, cwd, mode: panelMode, signal });
+          if (!built.ok) {
+            return { toolCallId: id, result: built.message, isError: true };
+          }
+          result = built.message;
+          break;
         }
 
         if (action === 'list') {
@@ -682,6 +718,17 @@ export async function executeTool(
         }
         if (rawValue === undefined || rawValue === null) {
           return { toolCallId: id, result: 'Error: value is required for set action', isError: true };
+        }
+
+        // Allow routing.* nested settings through conversation
+        if (key.startsWith('routing.')) {
+          try {
+            const { setRoutingConfigKey } = await import('./self-config.js');
+            result = setRoutingConfigKey(key.slice('routing.'.length), String(rawValue));
+          } catch (err) {
+            return { toolCallId: id, result: `Error setting ${key}: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+          }
+          break;
         }
 
         // Only allow setting safe keys through conversation (allowlist)
@@ -745,7 +792,7 @@ export async function executeTool(
           return { toolCallId: id, result: 'Error: pattern must be a string', isError: true };
         }
         const globCwd = typeof args.cwd === 'string' ? args.cwd : cwd;
-        result = await globFiles(args.pattern, globCwd);
+        result = await globFiles(args.pattern, globCwd, signal);
         break;
       }
 
@@ -756,7 +803,7 @@ export async function executeTool(
         const grepPath = typeof args.path === 'string' ? args.path : '.';
         const grepGlob = typeof args.glob === 'string' ? args.glob : undefined;
         const caseInsensitive = args.case_insensitive === true;
-        result = await grepFiles(args.pattern, grepPath, cwd, grepGlob, caseInsensitive);
+        result = await grepFiles(args.pattern, grepPath, cwd, grepGlob, caseInsensitive, signal);
         break;
       }
 
@@ -765,12 +812,18 @@ export async function executeTool(
     }
 
     throwIfCancelled(signal);
-    // Generate human-friendly display summary for large results (#25)
-    const lines = result.split('\n');
+    // Generate human-friendly display summary for large results (#25) without splitting MB strings
     let displayResult: string | undefined;
-    if (lines.length > 10) {
-      const preview = lines.slice(0, 5).join('\n');
-      displayResult = `${preview}\n... (${lines.length - 5} more lines)`;
+    let newlineCount = 0;
+    let fifthNewlineIdx = -1;
+    let pos = -1;
+    while ((pos = result.indexOf('\n', pos + 1)) !== -1) {
+      newlineCount++;
+      if (newlineCount === 5) fifthNewlineIdx = pos;
+    }
+    const totalLines = newlineCount + 1;
+    if (totalLines > 10 && fifthNewlineIdx !== -1) {
+      displayResult = `${result.slice(0, fifthNewlineIdx)}\n... (${totalLines - 5} more lines)`;
     }
 
     return { toolCallId: id, result, displayResult };
@@ -1037,16 +1090,17 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     const stopped = bindProcessCancellation(proc, signal);
     let stdout = '';
     let stderr = '';
-    let truncated = false;
+    let stdoutTruncated = false;
+    let stderrTruncated = false;
 
     proc.stdout.on('data', (data) => {
       const chunk = data.toString();
       if (onOutput) onOutput(chunk);
-      if (!truncated) {
+      if (!stdoutTruncated) {
         stdout += chunk;
         if (stdout.length > MAX_OUTPUT_SIZE) {
           stdout = stdout.slice(0, MAX_OUTPUT_SIZE);
-          truncated = true;
+          stdoutTruncated = true;
         }
       }
     });
@@ -1054,17 +1108,22 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     proc.stderr.on('data', (data) => {
       const chunk = data.toString();
       if (onOutput) onOutput(chunk);
-      if (!truncated) {
+      if (!stderrTruncated) {
         stderr += chunk;
         if (stderr.length > MAX_OUTPUT_SIZE) {
           stderr = stderr.slice(0, MAX_OUTPUT_SIZE);
-          truncated = true;
+          stderrTruncated = true;
         }
       }
     });
 
     const timer = setTimeout(() => {
-      proc.kill('SIGTERM');
+      try {
+        if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGTERM');
+        else proc.kill('SIGTERM');
+      } catch {
+        try { proc.kill('SIGTERM'); } catch { /* already dead */ }
+      }
       reject(new Error('Command timed out'));
     }, timeout);
 
@@ -1073,7 +1132,7 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       await stopped;
       let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
 
-      if (truncated) {
+      if (stdoutTruncated || stderrTruncated) {
         output += '\n\n[Output truncated at 50K chars. Use head/tail/grep to filter.]';
       }
 
@@ -1803,20 +1862,22 @@ const WALK_MAX_ENTRIES = 100000;
  * any future symlink-follow), and a cap on the total number of collected
  * entries. `depth` and `visited` are internal accumulators.
  */
-function walkDir(
+async function walkDir(
   dir: string,
   base: string,
   results: string[],
+  signal?: AbortSignal,
   depth: number = 0,
   visited: Set<string> = new Set(),
-): void {
+): Promise<void> {
+  throwIfCancelled(signal);
   if (depth > WALK_MAX_DEPTH) return;
   if (results.length >= WALK_MAX_ENTRIES) return;
 
   // Guard against directory cycles by tracking canonical (real) paths.
   let realDir: string;
   try {
-    realDir = fs.realpathSync(dir);
+    realDir = await fs.promises.realpath(dir);
   } catch {
     return;
   }
@@ -1825,17 +1886,18 @@ function walkDir(
 
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
   } catch {
     return;
   }
   for (const entry of entries) {
+    throwIfCancelled(signal);
     if (results.length >= WALK_MAX_ENTRIES) return;
     if (entry.isDirectory() && WALK_IGNORED_DIRS.has(entry.name)) continue;
     const fullPath = path.join(dir, entry.name);
     const relPath = path.relative(base, fullPath);
     if (entry.isDirectory()) {
-      walkDir(fullPath, base, results, depth + 1, visited);
+      await walkDir(fullPath, base, results, signal, depth + 1, visited);
     } else {
       results.push(relPath);
     }
@@ -1845,14 +1907,15 @@ function walkDir(
 /**
  * Find files matching a glob pattern.
  */
-async function globFiles(pattern: string, searchCwd: string): Promise<string> {
+async function globFiles(pattern: string, searchCwd: string, signal?: AbortSignal): Promise<string> {
+  throwIfCancelled(signal);
   const absCwd = path.isAbsolute(searchCwd)
     ? path.resolve(searchCwd)
     : path.resolve(searchCwd);
 
   let exists = false;
   try {
-    exists = fs.existsSync(absCwd) && fs.statSync(absCwd).isDirectory();
+    exists = (await fs.promises.stat(absCwd)).isDirectory();
   } catch {
     exists = false;
   }
@@ -1863,7 +1926,8 @@ async function globFiles(pattern: string, searchCwd: string): Promise<string> {
   const regex = globToRegex(pattern);
 
   const allFiles: string[] = [];
-  walkDir(absCwd, absCwd, allFiles);
+  await walkDir(absCwd, absCwd, allFiles, signal);
+  throwIfCancelled(signal);
 
   // Normalize to forward slashes for matching (glob convention)
   const matched = allFiles
@@ -1872,6 +1936,11 @@ async function globFiles(pattern: string, searchCwd: string): Promise<string> {
 
   if (matched.length === 0) {
     return `No files matched pattern: ${pattern}`;
+  }
+
+  const MAX_GLOB_RESULTS = 500;
+  if (matched.length > MAX_GLOB_RESULTS) {
+    return `${matched.slice(0, MAX_GLOB_RESULTS).join('\n')}\n... (${matched.length - MAX_GLOB_RESULTS} more files; narrow your pattern)`;
   }
 
   return matched.join('\n');
@@ -1958,7 +2027,9 @@ async function grepFiles(
   cwd: string,
   globPattern: string | undefined,
   caseInsensitive: boolean,
+  signal?: AbortSignal,
 ): Promise<string> {
+  throwIfCancelled(signal);
   // Resolve search path relative to cwd
   const absSearchPath = path.isAbsolute(searchPath)
     ? path.resolve(searchPath)
@@ -1971,7 +2042,10 @@ async function grepFiles(
     throw new Error(`Access denied: ${searchPath} is outside allowed scope`);
   }
 
-  if (!fs.existsSync(absSearchPath)) {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(absSearchPath);
+  } catch {
     throw new Error(`Path not found: ${absSearchPath}`);
   }
 
@@ -1987,12 +2061,11 @@ async function grepFiles(
 
   // Collect files to search
   let filesToSearch: string[];
-  const stat = fs.statSync(absSearchPath);
   if (stat.isFile()) {
     filesToSearch = [absSearchPath];
   } else {
     const all: string[] = [];
-    walkDir(absSearchPath, absSearchPath, all);
+    await walkDir(absSearchPath, absSearchPath, all, signal);
     filesToSearch = all.map(f => path.join(absSearchPath, f));
   }
 
@@ -2008,11 +2081,15 @@ async function grepFiles(
   const results: string[] = [];
   const MAX_RESULTS = 200;
 
-  for (const filePath of filesToSearch) {
+  for (let idx = 0; idx < filesToSearch.length; idx++) {
+    throwIfCancelled(signal);
     if (results.length >= MAX_RESULTS) break;
+    // Periodically yield to the event loop so UI rendering and Ctrl+C stay responsive
+    if (idx > 0 && idx % 64 === 0) await new Promise<void>(r => setImmediate(r));
+    const filePath = filesToSearch[idx]!;
 
     try {
-      const fileStat = fs.statSync(filePath);
+      const fileStat = await fs.promises.stat(filePath);
       if (!fileStat.isFile()) continue; // skip dirs / symlinked dirs / sockets
       if (fileStat.size > 5 * 1024 * 1024) continue; // skip files > 5MB
     } catch {
@@ -2020,9 +2097,6 @@ async function grepFiles(
     }
 
     const relPath = path.relative(cwd, filePath);
-    // Scan line-by-line without holding the whole file in memory (#154):
-    // stream the file and only test each line as it is produced, breaking early
-    // once MAX_RESULTS is reached.
     grepFileStreaming(filePath, regex, relPath, results, MAX_RESULTS);
   }
 

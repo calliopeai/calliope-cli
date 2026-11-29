@@ -1,13 +1,11 @@
-import { chatGPTSelected, chatGPTAccountKey, chatGPTModels } from './providers/chatgpt.js';
+import { chatGPTSelected, chatGPTAccountKey, chatGPTModels, clearChatGPTModelsCache } from './providers/chatgpt.js';
 /**
  * Calliope CLI - Model Detection
  *
  * Auto-detects available models for each provider and provides interactive selection.
  */
 
-import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
-import { select } from '@inquirer/prompts';
 import * as config from './config.js';
 import type { LLMProvider } from './types.js';
 import { requestModelLimits } from './models/request-limits.js';
@@ -264,6 +262,7 @@ export async function selectModelInteractively(provider: LLMProvider): Promise<s
       description: 'Keep current model',
     });
 
+    const { select } = await import('@inquirer/prompts');
     const selectedModel = await select<string | null>({
       message: `Select a model for ${provider}:`,
       choices,
@@ -446,9 +445,12 @@ async function getGoogleModels(options: ModelFetchOptions = {}): Promise<ModelIn
   if (!apiKey) throw new Error('Google API key not configured');
 
   try {
-    // Use REST API directly for model listing
+    // Use REST API directly for model listing (pass key via header rather than URL query string)
     const models = await modelPages<{ name: string; displayName?: string; description?: string; inputTokenLimit?: number; outputTokenLimit?: number; supportedGenerationMethods?: string[]; thinking?: boolean }>(
-      `${(config.getBaseUrl('google') || 'https://generativelanguage.googleapis.com').replace(/\/v1beta\/?$/, '').replace(/\/$/, '')}/v1beta/models?key=${encodeURIComponent(apiKey)}`, 'google');
+      `${(config.getBaseUrl('google') || 'https://generativelanguage.googleapis.com').replace(/\/v1beta\/?$/, '').replace(/\/$/, '')}/v1beta/models`,
+      'google',
+      { 'x-goog-api-key': apiKey },
+    );
 
     return models
       .filter(model => {
@@ -711,57 +713,62 @@ async function getOllamaModels(): Promise<ModelInfo[]> {
     const data = await response.json() as { models: Array<{ name: string; size: number; details?: { parameter_size?: string; family?: string } }> };
     const models = data.models.filter(model => isCompatibleModel(model.name, 'ollama'));
 
-    // Query actual num_ctx for each model via /api/show
-    const results: ModelInfo[] = [];
-    for (const model of models) {
-      let contextLength: number | undefined;
-      let capabilities: ModelCapabilities | undefined;
-      try {
-        const showResp = await fetchModelMetadata(`${baseUrl}/api/show`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: model.name }),
-        });
-        if (showResp.ok) {
-          const showData = await showResp.json() as {
-            model_info?: Record<string, unknown>;
-            parameters?: string;
-            capabilities?: string[];
-          };
-          const supported = stringList(showData.capabilities);
-          if (supported) capabilities = { chat: supported.includes('completion'), tools: supported.includes('tools'), vision: supported.includes('vision'), thinking: supported.includes('thinking') };
-          // Check model_info for context length keys
-          if (showData.model_info) {
-            const ctxKey = Object.keys(showData.model_info).find(k =>
-              k.includes('context_length') || k.includes('context_window')
-            );
-            if (ctxKey && typeof showData.model_info[ctxKey] === 'number') {
-              contextLength = positiveLimit(showData.model_info[ctxKey]);
+    // Query actual num_ctx for each model via /api/show with bounded concurrency
+    const OLLAMA_SHOW_CONCURRENCY = 6;
+    const results: ModelInfo[] = new Array(models.length);
+    let nextIndex = 0;
+    const worker = async (): Promise<void> => {
+      while (nextIndex < models.length) {
+        const idx = nextIndex++;
+        const model = models[idx]!;
+        let contextLength: number | undefined;
+        let capabilities: ModelCapabilities | undefined;
+        try {
+          const showResp = await fetchModelMetadata(`${baseUrl}/api/show`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: model.name }),
+          });
+          if (showResp.ok) {
+            const showData = await showResp.json() as {
+              model_info?: Record<string, unknown>;
+              parameters?: string;
+              capabilities?: string[];
+            };
+            const supported = stringList(showData.capabilities);
+            if (supported) capabilities = { chat: supported.includes('completion'), tools: supported.includes('tools'), vision: supported.includes('vision'), thinking: supported.includes('thinking') };
+            if (showData.model_info) {
+              const ctxKey = Object.keys(showData.model_info).find(k =>
+                k.includes('context_length') || k.includes('context_window')
+              );
+              if (ctxKey && typeof showData.model_info[ctxKey] === 'number') {
+                contextLength = positiveLimit(showData.model_info[ctxKey]);
+              }
+            }
+            if (showData.parameters) {
+              const numCtxMatch = showData.parameters.match(/num_ctx\s+(\d+)/);
+              if (numCtxMatch) {
+                contextLength = positiveLimit(parseInt(numCtxMatch[1]!, 10));
+              }
             }
           }
-          // Also check Modelfile parameters for num_ctx override
-          if (showData.parameters) {
-            const numCtxMatch = showData.parameters.match(/num_ctx\s+(\d+)/);
-            if (numCtxMatch) {
-              contextLength = positiveLimit(parseInt(numCtxMatch[1]!, 10));
-            }
-          }
+        } catch {
+          // Skip — we'll use the default context limit
         }
-      } catch {
-        // Skip — we'll use the default context limit
-      }
 
-      results.push({
-        id: model.name,
-        capabilities,
-        name: model.name,
-        description: `Size: ${formatSize(model.size)}${model.details?.parameter_size ? ` (${model.details.parameter_size})` : ''}`,
-        contextLength,
-        // Ollama does not expose a separate output limit. Bound generation by
-        // the live context window so execution admission can remain fail-closed.
-        maxOutputTokens: contextLength === undefined ? undefined : Math.min(contextLength, 8192),
-      });
-    }
+        results[idx] = {
+          id: model.name,
+          capabilities,
+          name: model.name,
+          description: `Size: ${formatSize(model.size)}${model.details?.parameter_size ? ` (${model.details.parameter_size})` : ''}`,
+          contextLength,
+          // Ollama does not expose a separate output limit. Bound generation by
+          // the live context window so execution admission can remain fail-closed.
+          maxOutputTokens: contextLength === undefined ? undefined : Math.min(contextLength, 8192),
+        };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(OLLAMA_SHOW_CONCURRENCY, models.length) }, () => worker()));
 
     return results;
   } catch (error) {
@@ -776,7 +783,7 @@ async function getOllamaModels(): Promise<ModelInfo[]> {
  */
 export async function getOllamaFallbackModel(): Promise<string | null> {
   try {
-    const models = await getOllamaModels();
+    const models = await getAvailableModels('ollama', { quiet: true });
     if (models.length === 0) return null;
 
     // Preference order for fallback models (larger/better models first)
@@ -1058,6 +1065,9 @@ function formatSize(bytes: number): string {
  * Clear model cache for a provider
  */
 export function clearModelCache(provider?: LLMProvider): void {
+  if (!provider || provider === 'openai') {
+    clearChatGPTModelsCache();
+  }
   if (provider) {
     modelCache.delete(provider);
     previousDiscovery.delete(provider);
@@ -1153,6 +1163,10 @@ const DEFAULT_CONTEXT_LIMITS: Record<string, number> = {
   'cohere.command-r': 128000,
 };
 
+const SORTED_CONTEXT_LIMITS: Array<[string, number]> = Object.entries(DEFAULT_CONTEXT_LIMITS)
+  .map(([k, v]): [string, number] => [k.toLowerCase(), v])
+  .sort((a, b) => b[0].length - a[0].length);
+
 /**
  * Get context limit for a model - uses cached model info first, falls back to defaults
  */
@@ -1165,12 +1179,10 @@ export function getModelContextLimit(provider: LLMProvider, modelId: string): nu
     return modelInfo.contextLength;
   }
 
-  // Fall back to defaults based on model family (sort by key length desc for most specific match)
+  // Fall back to defaults based on model family (pre-sorted by key length desc)
   const lowerModel = modelId.toLowerCase();
-  const sortedEntries = Object.entries(DEFAULT_CONTEXT_LIMITS)
-    .sort((a, b) => b[0].length - a[0].length);
-  for (const [key, limit] of sortedEntries) {
-    if (lowerModel.includes(key.toLowerCase())) {
+  for (const [key, limit] of SORTED_CONTEXT_LIMITS) {
+    if (lowerModel.includes(key)) {
       return limit;
     }
   }
@@ -1201,6 +1213,10 @@ const DEFAULT_MAX_OUTPUT: Record<string, number> = {
   'gemini-1.5': 8192,
 };
 
+const SORTED_MAX_OUTPUT: Array<[string, number]> = Object.entries(DEFAULT_MAX_OUTPUT)
+  .map(([k, v]): [string, number] => [k.toLowerCase(), v])
+  .sort((a, b) => b[0].length - a[0].length);
+
 /**
  * Get the max output-token ceiling for a model - cached API info first, then
  * family fallback. Conservative 8192 default keeps unknown/local models safe.
@@ -1213,10 +1229,8 @@ export function getModelMaxOutput(provider: LLMProvider, modelId: string): numbe
     return modelInfo.maxOutputTokens;
   }
   const lowerModel = modelId.toLowerCase();
-  const sortedEntries = Object.entries(DEFAULT_MAX_OUTPUT)
-    .sort((a, b) => b[0].length - a[0].length);
-  for (const [key, limit] of sortedEntries) {
-    if (lowerModel.includes(key.toLowerCase())) {
+  for (const [key, limit] of SORTED_MAX_OUTPUT) {
+    if (lowerModel.includes(key)) {
       return limit;
     }
   }

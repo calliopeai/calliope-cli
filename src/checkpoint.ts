@@ -80,16 +80,12 @@ let checkpointCount = 0;
  */
 export function shouldCheckpoint(tool: string, args: Record<string, unknown>, cwd = process.cwd()): boolean {
   if (!enabled) return false;
-  if (!isGitRepo(cwd)) return false;
 
-  if (tool === 'write_file') return true;
+  const isMutating = tool === 'write_file' || tool === 'edit_file' ||
+    (tool === 'shell' && DESTRUCTIVE_SHELL_PATTERNS.some(p => p.test(String(args.command || ''))));
+  if (!isMutating) return false;
 
-  if (tool === 'shell') {
-    const command = String(args.command || '');
-    return DESTRUCTIVE_SHELL_PATTERNS.some(p => p.test(command));
-  }
-
-  return false;
+  return isGitRepo(cwd);
 }
 
 /**

@@ -17,12 +17,13 @@ import type { LLMProvider } from './types.js';
  * `baseUrl` is Ollama/Bedrock/openai-compat).
  */
 export interface ProviderCred {
-  accessMethod?: 'api-key' | 'chatgpt';
+  accessMethod?: 'api-key' | 'chatgpt' | 'google-adc';
   apiKey?: string;
   baseUrl?: string;
   model?: string;
   region?: string;
   profile?: string;
+  project?: string;
 }
 
 export interface CalliopeConfig {
@@ -207,9 +208,9 @@ const config = new Conf<CalliopeConfig>({
 // value — preserved here byte-for-byte. `model` has no environment fallback.
 // ---------------------------------------------------------------------------
 
-const PROVIDER_ENV: Record<string, { apiKey?: string; baseUrl?: string; region?: string[]; profile?: string }> = {
+const PROVIDER_ENV: Record<string, { apiKey?: string | string[]; baseUrl?: string; region?: string[]; profile?: string; project?: string[] }> = {
   anthropic: { apiKey: 'ANTHROPIC_API_KEY', baseUrl: 'ANTHROPIC_BASE_URL' },
-  google: { apiKey: 'GOOGLE_API_KEY', baseUrl: 'GOOGLE_GEMINI_BASE_URL' },
+  google: { apiKey: ['GOOGLE_API_KEY', 'GEMINI_API_KEY'], baseUrl: 'GOOGLE_GEMINI_BASE_URL', region: ['GOOGLE_CLOUD_LOCATION', 'VERTEX_LOCATION'], project: ['GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT'] },
   openai: { apiKey: 'OPENAI_API_KEY', baseUrl: 'OPENAI_BASE_URL' },
   together: { apiKey: 'TOGETHER_API_KEY' },
   openrouter: { apiKey: 'OPENROUTER_API_KEY' },
@@ -259,6 +260,7 @@ export function getProviderCred(provider: string): ProviderCred {
     ...(stored.accessMethod ? { accessMethod: stored.accessMethod } : {}),
     region: firstEnv(env.region) || stored.region,
     profile: firstEnv(env.profile) || stored.profile,
+    ...(firstEnv(env.project) || stored.project ? { project: firstEnv(env.project) || stored.project } : {}),
   };
 }
 
@@ -269,7 +271,11 @@ export function getProviderCred(provider: string): ProviderCred {
  */
 export function setProviderCred(provider: string, patch: ProviderCred): void {
   if (provider === 'litellm') throw new Error('LiteLLM support has been removed. Select a supported provider explicitly.');
-  if (patch.accessMethod !== undefined && (provider !== 'openai' || !['api-key', 'chatgpt'].includes(patch.accessMethod))) throw new Error('Invalid provider access method');
+  if (patch.accessMethod !== undefined) {
+    const validOpenAI = provider === 'openai' && ['api-key', 'chatgpt'].includes(patch.accessMethod);
+    const validGoogle = provider === 'google' && ['api-key', 'google-adc'].includes(patch.accessMethod);
+    if (!validOpenAI && !validGoogle) throw new Error('Invalid provider access method');
+  }
   if (patch.apiKey !== undefined) {
     if (typeof patch.apiKey !== 'string' || patch.apiKey.trim().length === 0) {
       throw new Error(`API key for ${provider} must be a non-empty string`);
@@ -305,7 +311,7 @@ export function setProviderCred(provider: string, patch: ProviderCred): void {
  */
 export function getProviderEnvVars(provider: string): { apiKey?: string; baseUrl?: string } {
   const env = PROVIDER_ENV[provider] ?? {};
-  return { apiKey: env.apiKey, baseUrl: env.baseUrl };
+  return { apiKey: Array.isArray(env.apiKey) ? env.apiKey[0] : env.apiKey, baseUrl: env.baseUrl };
 }
 
 /**

@@ -9,6 +9,7 @@ import { interruptCompletedResponse, throwUnverifiedStreamFailure } from './resp
 import { StreamProtocolError } from '../errors.js';
 import { isCancellation, throwIfCancelled } from '../cancellation.js';
 import * as config from '../config.js';
+import { googleAdcSelected, DEFAULT_VERTEX_LOCATION } from '../auth/google.js';
 import type { Message, Tool, LLMResponse, ToolCall } from '../types.js';
 import { normalizeFinishReason, getTextContent, limitOutputTokens, debugLog, type StreamCallback, type AdapterLimits } from './types.js';
 
@@ -231,6 +232,46 @@ async function chatGoogleLegacy(
   };
 }
 
+const googleClients = new WeakMap<typeof fetch, Map<string, GoogleGenAI>>();
+function getGoogleClient(
+  opts: { apiKey?: string; vertex?: { project: string; location: string }; baseUrl?: string; bounded: boolean; customFetch?: typeof fetch },
+): GoogleGenAI {
+  const { apiKey, vertex, baseUrl, bounded, customFetch } = opts;
+  const httpOptions = {
+    ...(vertex ? {} : { apiVersion: 'v1beta' }),
+    ...(customFetch ? { fetch: customFetch } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(bounded ? { retryOptions: { attempts: 1 } } : {}),
+  };
+  if (customFetch) {
+    return vertex
+      ? new GoogleGenAI({ vertexai: true, project: vertex.project, location: vertex.location, httpOptions })
+      : new GoogleGenAI({ apiKey, httpOptions });
+  }
+  const fetchRef = globalThis.fetch;
+  let byKey = googleClients.get(fetchRef);
+  if (!byKey) { byKey = new Map(); googleClients.set(fetchRef, byKey); }
+  const key = vertex
+    ? `vertex\0${vertex.project}\0${vertex.location}\0${baseUrl ?? ''}\0${bounded ? '1' : '0'}`
+    : `key\0${apiKey ?? ''}\0${baseUrl ?? ''}\0${bounded ? '1' : '0'}`;
+  let client = byKey.get(key);
+  if (!client) {
+    if (byKey.size >= 8) byKey.clear();
+    client = vertex
+      ? new GoogleGenAI({ vertexai: true, project: vertex.project, location: vertex.location, httpOptions })
+      : new GoogleGenAI({ apiKey, httpOptions });
+    byKey.set(key, client);
+  }
+  return client;
+}
+
+const GEMINI_THINKING_BUDGETS: Record<string, number> = {
+  low: 2048,
+  medium: 8192,
+  high: 24576,
+  max: 32768,
+};
+
 /** Production adapter for the maintained Google GenAI SDK. */
 async function chatGoogleGenAI(
   messages: Message[],
@@ -240,43 +281,86 @@ async function chatGoogleGenAI(
   signal?: AbortSignal,
   limits?: AdapterLimits,
 ): Promise<LLMResponse> {
-  const apiKey = config.getApiKey('google');
-  if (!apiKey) throw new Error('Google API key not configured');
+  const useVertexAdc = googleAdcSelected();
+  const googleCred = useVertexAdc ? config.getProviderCred('google') : undefined;
+  const apiKey = useVertexAdc ? undefined : config.getApiKey('google');
+  if (!useVertexAdc && !apiKey) throw new Error('Google API key not configured');
   if (messages.length === 0) throw new Error('No messages provided');
 
   const baseUrl = config.getBaseUrl('google')?.replace(/\/v1beta\/?$/, '');
   // SDK 3 defaults to v1; discovery and the qualified endpoint contract use v1beta.
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
-  const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta', ...(framing ? { fetch: framing.fetch } : {}), ...(baseUrl ? { baseUrl } : {}), ...(limits?.bounded ? { retryOptions: { attempts: 1 } } : {}) } });
+  const ai = getGoogleClient({
+    apiKey,
+    ...(useVertexAdc && googleCred?.project ? { vertex: { project: googleCred.project, location: googleCred.region || DEFAULT_VERTEX_LOCATION } } : {}),
+    baseUrl,
+    bounded: !!limits?.bounded,
+    customFetch: framing?.fetch,
+  });
   const systemInstruction = messages.filter(m => m.role === 'system').map(m => getTextContent(m.content)).join('\n\n');
-  const contents = messages.filter(m => m.role !== 'system').map(m => {
-    if (m.role === 'tool') {
-      const call = messages.flatMap(x => x.toolCalls ?? []).find(x => x.id === m.toolCallId);
-      return { role: 'user', parts: [{ functionResponse: { name: call?.name || 'unknown', response: { result: getTextContent(m.content) } } }] };
+  const toolCallNameById = new Map<string, string>();
+  for (const msg of messages) {
+    if (msg.toolCalls) {
+      for (const tc of msg.toolCalls) toolCallNameById.set(tc.id, tc.name);
     }
-    const parts = typeof m.content === 'string'
+  }
+  // Convert messages to Gemini contents, merging consecutive tool responses into one user turn
+  // and echoing preserved thoughtSignature metadata on functionCall parts (required by Gemini 2.5+/3+/4+).
+  const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
+  for (const m of messages) {
+    if (m.role === 'system') continue;
+    if (m.role === 'tool') {
+      const name = (m.toolCallId && toolCallNameById.get(m.toolCallId)) || 'unknown';
+      const part = { functionResponse: { name, response: { result: getTextContent(m.content) } } };
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === 'user' && prev.parts.every(p => 'functionResponse' in p)) {
+        prev.parts.push(part);
+      } else {
+        contents.push({ role: 'user', parts: [part] });
+      }
+      continue;
+    }
+    const parts: Array<Record<string, unknown>> = typeof m.content === 'string'
       ? [{ text: m.content }]
       : m.content.map(part => part.type === 'text'
         ? { text: part.text }
         : { inlineData: { mimeType: part.mediaType, data: part.data } });
     if (m.role === 'assistant') {
-      const callParts = (m.toolCalls ?? []).map(tc => ({ functionCall: { name: tc.name, args: tc.arguments } }));
-      return { role: 'model', parts: [...parts, ...callParts] };
+      const savedSigs = (m.providerMetadata?.google as { thoughtSignatures?: Record<string, string> } | undefined)?.thoughtSignatures;
+      const callParts = (m.toolCalls ?? []).map(tc => ({
+        functionCall: { name: tc.name, args: tc.arguments },
+        ...(savedSigs?.[tc.id] ? { thoughtSignature: savedSigs[tc.id] } : {}),
+      }));
+      contents.push({ role: 'model', parts: [...parts, ...callParts] });
+    } else {
+      contents.push({ role: 'user', parts });
     }
-    return { role: 'user', parts };
-  });
+  }
   const declarations = tools.length > 0 ? [{ functionDeclarations: tools.map(t => ({
     name: t.name,
     description: t.description,
     parameters: { type: 'OBJECT', properties: Object.fromEntries(Object.entries(t.parameters.properties).map(([k, p]) => [k, { ...p, type: (p.type || 'string').toUpperCase() }])), required: t.parameters.required || [] },
   })) }] : undefined;
-  const request = { model, contents, config: { systemInstruction: systemInstruction || undefined, tools: declarations, ...(signal ? { abortSignal: signal } : {}), ...(limits?.maxOutputTokens !== undefined ? { maxOutputTokens: limitOutputTokens(limits.maxOutputTokens,limits.maxOutputTokens) } : {}) } } as any;
+  const thinkingBudget = limits?.reasoningEffort ? GEMINI_THINKING_BUDGETS[limits.reasoningEffort] : undefined;
+  const request = {
+    model,
+    contents,
+    config: {
+      systemInstruction: systemInstruction || undefined,
+      tools: declarations,
+      ...(thinkingBudget !== undefined ? { thinkingConfig: { thinkingBudget } } : {}),
+      ...(signal ? { abortSignal: signal } : {}),
+      ...(limits?.maxOutputTokens !== undefined ? { maxOutputTokens: limitOutputTokens(limits.maxOutputTokens, limits.maxOutputTokens) } : {}),
+    },
+  } as any;
   throwIfCancelled(signal);
 
   let content = '';
   const toolCalls: ToolCall[] = [];
+  const thoughtSignatures: Record<string, string> = {};
   let inputTokens = 0;
   let outputTokens = 0;
+  let cachedTokens = 0;
   let usageSeen = false;
   let candidateTokens = 0, thoughtTokens = 0;
   let terminalReason: string | undefined;
@@ -284,9 +368,13 @@ async function chatGoogleGenAI(
   let finishReason: LLMResponse['finishReason'] = 'stop';
   let completed = false;
   const normalized = (): LLMResponse => ({
-    content, toolCalls: toolCalls.length ? toolCalls : undefined,
+    content,
+    toolCalls: toolCalls.length ? toolCalls : undefined,
+    ...(Object.keys(thoughtSignatures).length ? { providerMetadata: { google: { thoughtSignatures } } } : {}),
     finishReason: normalizeFinishReason(finishReason, toolCalls.length > 0),
-    usage: (limits?.bounded ? usageSeen : (inputTokens || outputTokens)) ? { inputTokens, outputTokens } : undefined,
+    usage: (limits?.bounded ? usageSeen : (inputTokens || outputTokens))
+      ? { inputTokens, outputTokens, ...(cachedTokens > 0 ? { cacheReadInputTokens: cachedTokens } : {}) }
+      : undefined,
   });
   const terminal = (chunk: any): boolean => (chunk.candidates || []).some((candidate: any) =>
     typeof candidate.finishReason === 'string' && !!candidate.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED');
@@ -300,8 +388,14 @@ async function chatGoogleGenAI(
     for (const candidate of candidates) {
       if (candidate.finishReason && candidate.finishReason!=='FINISH_REASON_UNSPECIFIED') { finishReason = normalizeFinishReason(candidate.finishReason); terminalReason=candidate.finishReason; }
       for (const part of candidate.content?.parts || []) {
-        if (part.text) { content += part.text; onToken?.(part.text); }
-        if (part.functionCall) toolCalls.push({ id: `gemini_${Date.now()}_${Math.random().toString(36).slice(2)}`, name: part.functionCall.name, arguments: part.functionCall.args || {} });
+        if (part.text && !part.thought) { content += part.text; onToken?.(part.text); }
+        if (part.functionCall) {
+          const callId = `gemini_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+          toolCalls.push({ id: callId, name: part.functionCall.name, arguments: part.functionCall.args || {} });
+          if (typeof part.thoughtSignature === 'string' && part.thoughtSignature) {
+            thoughtSignatures[callId] = part.thoughtSignature;
+          }
+        }
       }
     }
     if (chunk.usageMetadata) {
@@ -309,6 +403,7 @@ async function chatGoogleGenAI(
       if(typeof chunk.usageMetadata.promptTokenCount==='number')inputTokens=chunk.usageMetadata.promptTokenCount;
       if(typeof chunk.usageMetadata.candidatesTokenCount==='number')candidateTokens=chunk.usageMetadata.candidatesTokenCount;
       if(typeof chunk.usageMetadata.thoughtsTokenCount==='number')thoughtTokens=chunk.usageMetadata.thoughtsTokenCount;
+      if(typeof chunk.usageMetadata.cachedContentTokenCount==='number')cachedTokens=chunk.usageMetadata.cachedContentTokenCount;
       outputTokens=candidateTokens+thoughtTokens;
       if(limits?.retainCompletedResponse&&!Number.isSafeInteger(outputTokens))throw new StreamProtocolError('Invalid Google total usage; its reservation remains charged.');
     }

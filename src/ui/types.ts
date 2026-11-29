@@ -19,6 +19,7 @@ export interface UIMessage {
 export interface SessionStats {
   inputTokens: number;
   outputTokens: number;
+  cachedTokens?: number;
   cost: number;
   messageCount: number;
 }

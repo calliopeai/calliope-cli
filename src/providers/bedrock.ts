@@ -251,7 +251,7 @@ function toBedrockMessages(messages: Message[]): { system: Array<{ text: string 
 /**
  * Convert internal Tool definitions to Bedrock toolConfig format.
  */
-function toBedrockToolConfig(tools: Tool[]): object | undefined {
+function toBedrockToolConfig(tools: Tool[]): { tools: Array<Record<string, unknown>> } | undefined {
   if (tools.length === 0) return undefined;
   return {
     tools: tools.map(t => ({
@@ -297,6 +297,11 @@ export async function chatBedrock(
   const dynamicMaxTokens = calculateMaxTokens('bedrock', model, messages, tools, maxOutputTokens);
   debugLog(`Bedrock request: model=${model}, region=${region}, max_tokens=${dynamicMaxTokens}, streaming=${isStreaming}`);
 
+function supportsBedrockCaching(model: string): boolean {
+  const lower = model.toLowerCase();
+  return lower.includes('anthropic.claude') || lower.includes('amazon.nova');
+}
+
   const requestBody: Record<string, unknown> = {
     messages: bedrockMessages,
     inferenceConfig: {
@@ -304,13 +309,27 @@ export async function chatBedrock(
     },
   };
 
+  const systemChars = system.reduce((sum, b) => sum + (typeof b.text === 'string' ? b.text.length : 0), 0);
+  const useCachePoints = supportsBedrockCaching(model) && (systemChars >= 2048 || tools.length >= 3 || bedrockMessages.length >= 6);
+  if (useCachePoints && bedrockMessages.length >= 2) {
+    for (let i = bedrockMessages.length - 1; i >= 0; i--) {
+      const msg = bedrockMessages[i]!;
+      if (msg.role === 'user' && Array.isArray(msg.content) && msg.content.length > 0) {
+        (msg.content as Array<Record<string, unknown>>).push({ cachePoint: { type: 'default' } });
+        break;
+      }
+    }
+  }
+
   if (system.length > 0) {
-    requestBody.system = system;
+    requestBody.system = useCachePoints ? [...system, { cachePoint: { type: 'default' } }] : system;
   }
 
   const toolConfig = toBedrockToolConfig(tools);
   if (toolConfig) {
-    requestBody.toolConfig = toolConfig;
+    requestBody.toolConfig = useCachePoints
+      ? { ...toolConfig, tools: [...toolConfig.tools, { cachePoint: { type: 'default' } }] }
+      : toolConfig;
   }
 
   const bodyStr = JSON.stringify(requestBody);

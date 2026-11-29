@@ -88,29 +88,45 @@ export function readSessionEvent(dir: string, sessionId: string | undefined, id:
   } catch { throw invalid(); }
 }
 
+const historyDirStatsCache = new Map<string, { mtimeMs: number; count: number; bytes: number }>();
+
 /** Caller holds messages.lock. Orphans count toward the budget and are never erased. */
 export function appendSessionEvents(dir: string, events: SessionEvent[], signal?: AbortSignal): void {
   throwIfCancelled(signal);
   const target = historyDir(dir, true);
   let bytes = 0, count = 0;
-  const entries = fs.opendirSync(target);
-  try {
-    let entry: fs.Dirent | null;
-    while ((entry = entries.readSync())) {
-      if (!entry.isFile()) throw invalid();
-      count++; bytes += fs.lstatSync(join(target, entry.name)).size;
-      if (count > MAX_HISTORY_EVENTS || bytes > MAX_HISTORY_BYTES) break;
-    }
-  } finally { entries.closeSync(); }
+  const dirStat = fs.lstatSync(target);
+  const cached = historyDirStatsCache.get(target);
+  if (cached && cached.mtimeMs === dirStat.mtimeMs) {
+    count = cached.count;
+    bytes = cached.bytes;
+  } else {
+    const entries = fs.opendirSync(target);
+    try {
+      let entry: fs.Dirent | null;
+      while ((entry = entries.readSync())) {
+        if (!entry.isFile()) throw invalid();
+        count++; bytes += fs.lstatSync(join(target, entry.name)).size;
+        if (count > MAX_HISTORY_EVENTS || bytes > MAX_HISTORY_BYTES) break;
+      }
+    } finally { entries.closeSync(); }
+  }
   const records = events.map(event => JSON.stringify(validateEvent(event, event.sessionId)));
+  const addedBytes = records.reduce((sum, text) => sum + Buffer.byteLength(text), 0);
   if (records.some(text => Buffer.byteLength(text) > MAX_SNAPSHOT_BYTES + 4096) || count + records.length > MAX_HISTORY_EVENTS ||
-    bytes + records.reduce((sum, text) => sum + Buffer.byteLength(text), 0) > MAX_HISTORY_BYTES)
+    bytes + addedBytes > MAX_HISTORY_BYTES)
     throw new SessionRecoveryError('io', 'session history budget reached; create /branch or /new to continue while preserving existing history.');
   for (let index = 0; index < events.length; index++) {
     throwIfCancelled(signal);
     const fd = fs.openSync(join(target, `${events[index]!.id}.json`), 'wx', 0o600);
     try { fs.writeFileSync(fd, records[index]!); fs.fsyncSync(fd); }
     finally { fs.closeSync(fd); }
+  }
+  if (historyDirStatsCache.size >= 64) historyDirStatsCache.clear();
+  try {
+    historyDirStatsCache.set(target, { mtimeMs: fs.lstatSync(target).mtimeMs, count: count + records.length, bytes: bytes + addedBytes });
+  } catch {
+    historyDirStatsCache.delete(target);
   }
   // NTFS journals directory metadata on commit; on Windows, libuv opens a
   // directory with fs.openSync(dir, 'r') using a read-only (FILE_GENERIC_READ)

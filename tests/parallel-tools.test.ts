@@ -467,15 +467,15 @@ describe('analyzeDependencies - unknown tool handling', () => {
     expect(plan.stages.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('should handle same path dependency between read and read (same path = sequential)', () => {
+  it('should parallelize read-only tools even on the same path', () => {
     const toolCalls: ToolCall[] = [
       createToolCall('read_file', { path: 'same.ts' }),
       createToolCall('list_files', { path: 'same.ts' }),
     ];
 
     const plan = analyzeDependencies(toolCalls);
-    // Same path on both args triggers dependency
-    expect(plan.stages.length).toBeGreaterThanOrEqual(2);
+    expect(plan.stages.length).toBe(1);
+    expect(plan.stages[0]).toHaveLength(2);
   });
 
   it('should make write_file with same path depend on read_file', () => {
@@ -490,16 +490,36 @@ describe('analyzeDependencies - unknown tool handling', () => {
     expect(plan.stages[1][0].name).toBe('write_file');
   });
 
-  it('should make write_file with different path still depend via file_content output', () => {
-    // write_file has dependsOn: ['file_content'], read_file outputs: ['file_content']
-    // so write_file always depends on read_file regardless of path
+  it('should parallelize write_file on a different path from read_file', () => {
     const toolCalls: ToolCall[] = [
       createToolCall('read_file', { path: 'a.ts' }),
       createToolCall('write_file', { path: 'b.ts', content: 'x' }),
     ];
 
     const plan = analyzeDependencies(toolCalls);
-    expect(plan.stages.length).toBe(2);
+    expect(plan.stages.length).toBe(1);
+    expect(plan.stages[0]).toHaveLength(2);
+  });
+
+  it('should parallelize glob, grep, and disjoint edit_file calls', () => {
+    const readPlan = analyzeDependencies([
+      createToolCall('glob', { pattern: '*.ts' }),
+      createToolCall('grep', { pattern: 'foo' }),
+      createToolCall('read_file', { path: 'a.ts' }),
+    ]);
+    expect(readPlan.stages.length).toBe(1);
+
+    const editPlan = analyzeDependencies([
+      createToolCall('edit_file', { path: 'a.ts', old_string: '1', new_string: '2' }),
+      createToolCall('edit_file', { path: 'b.ts', old_string: '1', new_string: '2' }),
+    ]);
+    expect(editPlan.stages.length).toBe(1);
+
+    const sameEditPlan = analyzeDependencies([
+      createToolCall('edit_file', { path: 'a.ts', old_string: '1', new_string: '2' }),
+      createToolCall('edit_file', { path: './a.ts', old_string: '2', new_string: '3' }),
+    ]);
+    expect(sameEditPlan.stages.length).toBe(2);
   });
 
   it('should handle git tool depending on write_file (file_modified output)', () => {

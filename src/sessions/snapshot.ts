@@ -66,8 +66,9 @@ export function writeConversation(dir: string, sessionId: string, messages: Mess
       ...(progress ? { progress: structuredClone(progress) } : {}),
       ...(runtimeState ? { runtimeState: structuredClone(runtimeState) } : {}) };
     const serialized = JSON.stringify(body);
-    let snapshot = { ...JSON.parse(serialized), checksum: hash(serialized) } as ConversationSnapshot;
-    if (Buffer.byteLength(JSON.stringify(snapshot)) + 256 > MAX_SNAPSHOT_BYTES) throw new SessionRecoveryError('invalid', 'snapshot exceeds 16 MiB; compact the conversation or start /new.');
+    const parsedBody = JSON.parse(serialized) as typeof body;
+    let snapshot = { ...parsedBody, checksum: hash(serialized) } as ConversationSnapshot;
+    if (Buffer.byteLength(serialized) + 512 > MAX_SNAPSHOT_BYTES) throw new SessionRecoveryError('invalid', 'snapshot exceeds 16 MiB; compact the conversation or start /new.');
     const events: SessionEvent[] = [];
     let parent = previous.history ?? null;
     if (!parent && previous.revision !== null) {
@@ -76,7 +77,7 @@ export function writeConversation(dir: string, sessionId: string, messages: Mess
     }
     const event = makeEvent(sessionId, parent ? previous : null, snapshot, parent, body.revision, body.updatedAt);
     events.push(event);
-    const committed = { ...JSON.parse(serialized), history: eventLink(event) };
+    const committed = { ...parsedBody, history: eventLink(event) };
     snapshot = { ...committed, checksum: hash(JSON.stringify(committed)) };
     appendSessionEvents(dir, events, options.signal);
     const text = JSON.stringify(snapshot);

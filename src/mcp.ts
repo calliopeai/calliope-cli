@@ -105,18 +105,30 @@ function getServersFile(): string {
   return path.join(MCP_DIR, 'servers.json');
 }
 
+let serversCache: { file: string; mtimeMs: number; size: number; servers: MCPServer[] } | undefined;
+
 /**
  * Load registered MCP servers
  */
 export function loadServers(): MCPServer[] {
   ensureMCPDir();
   const file = getServersFile();
-  if (!fs.existsSync(file)) {
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    serversCache = undefined;
     return [];
   }
+  if (serversCache && serversCache.file === file && serversCache.mtimeMs === st.mtimeMs && serversCache.size === st.size) {
+    return serversCache.servers;
+  }
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf-8'));
+    const servers = JSON.parse(fs.readFileSync(file, 'utf-8')) as MCPServer[];
+    serversCache = { file, mtimeMs: st.mtimeMs, size: st.size, servers };
+    return servers;
   } catch {
+    serversCache = undefined;
     return [];
   }
 }
@@ -125,6 +137,7 @@ export function loadServers(): MCPServer[] {
  * Save MCP servers
  */
 export function saveServers(servers: MCPServer[]): void {
+  serversCache = undefined;
   ensureMCPDir();
   fs.writeFileSync(getServersFile(), JSON.stringify(servers, null, 2));
 }
@@ -668,6 +681,13 @@ export function spawnStdioProcess(server: MCPServer, options: SpawnStdioOptions 
     env: buildStdioEnv(serverEnv),
   });
 
+  // Drain stderr continuously so verbose MCP servers never deadlock on a full 64KB pipe buffer
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (process.env.CALLIOPE_DEBUG === '1') {
+      process.stderr.write(`[mcp:${server.id}] ${chunk.toString()}`);
+    }
+  });
+
   const entry: StdioProcess = {
     process: child,
     pending: new Map(),
@@ -876,6 +896,15 @@ export function stopStdioServer(serverId: string): boolean {
   entry.process.kill();
   stdioProcesses.delete(serverId);
   return true;
+}
+
+/**
+ * Stop all running STDIO MCP server processes (called during CLI shutdown).
+ */
+export function stopAllStdioServers(): void {
+  for (const serverId of [...stdioProcesses.keys()]) {
+    stopStdioServer(serverId);
+  }
 }
 
 /**

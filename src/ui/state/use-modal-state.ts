@@ -7,7 +7,7 @@
  * state, now done in place.
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import type { ModelInfo } from '../../model-detection.js';
 import type { MessageContent } from '../../types.js';
 import type { SessionInfo } from '../types.js';
@@ -74,7 +74,7 @@ export function useModalState(): ModalStateHook {
     setLatestVersion(null);
   }, []);
 
-  return {
+  return useMemo(() => ({
     modalMode, setModalMode, toolOutput, setToolOutput,
     providerEntries, setProviderEntries,
     pendingSetupProvider, setPendingSetupProvider,
@@ -84,5 +84,9 @@ export function useModalState(): ModalStateHook {
     availableSessions, setAvailableSessions,
     latestVersion, setLatestVersion,
     reset,
-  };
+  }), [
+    modalMode, toolOutput, providerEntries, pendingSetupProvider,
+    pendingComplexPrompt, previousSession, availableModels,
+    availableSessions, latestVersion, reset,
+  ]);
 }

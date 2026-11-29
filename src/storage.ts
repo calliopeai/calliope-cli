@@ -627,21 +627,35 @@ export function getChatHistory(limit?: number, sessionId?: string): ChatMessage[
 // Session Persistence (Full LLM Message History)
 // ============================================================================
 
+const sessionDirCache = new Map<string, string>();
+
 /**
  * Find a session directory by session ID
  */
 export function getSessionDirById(sessionId: string): string | null {
   initStorage();
 
+  const cached = sessionDirCache.get(sessionId);
+  if (cached && cached.startsWith(paths.sessions + path.sep)) {
+    const session = readSessionFromDir(cached);
+    if (session && session.id === sessionId) {
+      return cached;
+    }
+    sessionDirCache.delete(sessionId);
+  }
+
   try {
     const entries = fs.readdirSync(paths.sessions, { withFileTypes: true });
 
     for (const entry of entries) {
       if (entry.isDirectory() && entry.name !== 'current') {
-        const sessionFile = path.join(paths.sessions, entry.name, 'session.json');
-        const session = readSessionFromDir(path.dirname(sessionFile));
-        if (session && session.id === sessionId) {
-          return path.join(paths.sessions, entry.name);
+        const dir = path.join(paths.sessions, entry.name);
+        const session = readSessionFromDir(dir);
+        if (session) {
+          sessionDirCache.set(session.id, dir);
+          if (session.id === sessionId) {
+            return dir;
+          }
         }
       }
     }

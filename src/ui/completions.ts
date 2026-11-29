@@ -27,6 +27,7 @@ const BASE_SLASH_COMMANDS = [
   '/brain', '/brain init', '/brain status', '/brain ingest', '/brain ingest-run', '/brain search', '/brain entity', '/brain neighbors', '/brain path', '/brain graph', '/brain decisions', '/brain risks', '/brain history', '/brain note', '/brain edit', '/brain edit-edge', '/brain link', '/brain reverse', '/brain export', '/brain import', '/brain refresh', '/brain reindex', '/kg', '/kg search', '/kg graph',
   '/improve', '/improve history', '/improve propose', '/improve run', '/improve rollback',
   '/orchestrate', '/orchestrate plan', '/orchestrate list', '/orchestrate status', '/orchestrate proposal', '/orchestrate replay', '/orchestrate approve', '/orchestrate resume', '/orchestrate cancel', '/orchestrate revise',
+  '/panel', '/panel discover',
   '/auto', '/auto on', '/auto off',
   '/permissions', '/permissions off', '/permissions on', '/permissions list', '/permissions reset', '/permissions revoke',
   '/mode', '/mode plan', '/mode hybrid', '/mode work', '/mode auto',
@@ -143,15 +144,8 @@ export function getSmartCommandSuggestions(ctx: CommandSuggestionContext): strin
   const suggestions: string[] = [];
   const inputLower = input.toLowerCase();
 
-  // All available commands for matching (survivors only)
-  const allCommands = [
-    '/help', '/status', '/clear', '/exit',
-    '/model', '/provider', '/mode',
-    '/undo', '/export', '/import', '/branch', '/checkout', '/diff', '/replay', '/resume', '/new', '/sessions', '/compact',
-    '/scope', '/memory', '/trust', '/restore',
-    '/mcp', '/skills',
-    '/config', '/setup', '/cost', '/loop', '/debug',
-  ];
+  // Derive top-level commands from BASE_SLASH_COMMANDS (single source of truth, avoiding drift)
+  const allCommands = [...new Set(BASE_SLASH_COMMANDS.map(c => c.split(' ')[0]!))];
 
   // Context-aware prioritization
   const prioritized: string[] = [];

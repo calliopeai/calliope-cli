@@ -47,14 +47,11 @@ function StaticScrollbackInner({ messages, collapseSettings }: StaticScrollbackP
     probeMount('transcript-static');
   }, []);
 
-  // Per-item collapse context (ordinal among tools + tool count), matching the
-  // previous MessageHistory. Computed each render but consumed by Static only
-  // for newly-appended items, so a tool's context is captured at append time.
-  const totalTools = messages.reduce((n, m) => (m.type === 'tool' ? n + 1 : n), 0);
+  // Single-pass ordinal map for tool messages (consumed by Static only for unseen tail).
   const toolOrdinal = new Map<string, number>();
-  let ordinal = 0;
+  let totalTools = 0;
   for (const m of messages) {
-    if (m.type === 'tool') toolOrdinal.set(m.id, ordinal++);
+    if (m.type === 'tool') toolOrdinal.set(m.id, totalTools++);
   }
 
   return (

@@ -898,7 +898,7 @@ describe('configure tool', () => {
       tmpDir,
     );
     expect(result.isError).toBe(true);
-    expect(result.result).toContain('must be "get", "set", or "list"');
+    expect(result.result).toContain('must be "get", "set", "list", "discover", or "panel"');
   });
 
   it('should return error for get with missing key', async () => {
