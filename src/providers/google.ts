@@ -290,9 +290,10 @@ async function chatGoogleGenAI(
   const baseUrl = config.getBaseUrl('google')?.replace(/\/v1beta\/?$/, '');
   // SDK 3 defaults to v1; discovery and the qualified endpoint contract use v1beta.
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
+  const vertexLocation = useVertexAdc && googleCred?.project ? (googleCred.region || DEFAULT_VERTEX_LOCATION) : undefined;
   const ai = getGoogleClient({
     apiKey,
-    ...(useVertexAdc && googleCred?.project ? { vertex: { project: googleCred.project, location: googleCred.region || DEFAULT_VERTEX_LOCATION } } : {}),
+    ...(useVertexAdc && googleCred?.project && vertexLocation ? { vertex: { project: googleCred.project, location: vertexLocation } } : {}),
     baseUrl,
     bounded: !!limits?.bounded,
     customFetch: framing?.fetch,
@@ -409,19 +410,51 @@ async function chatGoogleGenAI(
     }
     if (terminal(chunk)) completed = true;
   };
-  try {
+  const executeWithClient = async (client: GoogleGenAI) => {
     if (onToken) {
-      const stream = await ai.models.generateContentStream(request);
+      const stream = await client.models.generateContentStream(request);
       for await (const chunk of stream) {
         if(limits?.retainCompletedResponse)assertGoogleChunk(chunk,knownReasons,{inputTokens,candidateTokens,thoughtTokens});
         if (!(limits?.retainCompletedResponse && (completed || terminal(chunk)))) throwIfCancelled(signal);
         consume(chunk);
       }
     } else {
-      const value=await ai.models.generateContent(request);
+      const value = await client.models.generateContent(request);
       if(limits?.retainCompletedResponse)assertGoogleChunk(value,knownReasons,undefined,true);
       consume(value);
       completed = true;
+    }
+  };
+  const isVertexModelNotFound = (err: unknown): boolean => {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /404|NOT_FOUND/i.test(msg) && /Publisher model|models\//i.test(msg);
+  };
+  try {
+    try {
+      await executeWithClient(ai);
+    } catch (firstErr) {
+      if (useVertexAdc && googleCred?.project && vertexLocation && isVertexModelNotFound(firstErr)) {
+        if (vertexLocation !== 'global' && !completed && content.length === 0 && toolCalls.length === 0) {
+          const globalAi = getGoogleClient({
+            vertex: { project: googleCred.project, location: 'global' },
+            baseUrl,
+            bounded: !!limits?.bounded,
+            customFetch: framing?.fetch,
+          });
+          try {
+            await executeWithClient(globalAi);
+          } catch (globalErr) {
+            if (isVertexModelNotFound(globalErr)) {
+              throw new Error(`Vertex AI model "${model}" not found in project "${googleCred.project}" (tried ${vertexLocation} and global). Try /model gemini-2.5-pro or switch to AI Studio key: calliope auth google api-key`);
+            }
+            throw globalErr;
+          }
+        } else {
+          throw new Error(`Vertex AI model "${model}" not found in project "${googleCred.project}" (location: ${vertexLocation}). Try /model gemini-2.5-pro or switch to AI Studio key: calliope auth google api-key`);
+        }
+      } else {
+        throw firstErr;
+      }
     }
     throwIfCancelled(signal);
     if (limits?.retainCompletedResponse && !completed) throw new StreamProtocolError('Google stream ended without terminal proof; its reservation remains charged.');

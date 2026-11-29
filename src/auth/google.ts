@@ -13,7 +13,7 @@ import { throwIfCancelled } from '../cancellation.js';
 
 export const GOOGLE_AI_STUDIO_KEY_URL = 'https://aistudio.google.com/apikey';
 export const GOOGLE_ADC_DOCS_URL = 'https://docs.cloud.google.com/docs/authentication/set-up-adc-local-dev-environment';
-export const DEFAULT_VERTEX_LOCATION = 'us-central1';
+export const DEFAULT_VERTEX_LOCATION = 'global';
 
 export class GoogleAuthError extends Error {
   constructor(message: string) {
@@ -177,7 +177,7 @@ export async function loginGoogle(options: {
       // Non-fatal if gcloud quota-project update fails (e.g. billing/API not yet enabled)
     }
   }
-  const location = options.location || config.getProviderCred('google').region || DEFAULT_VERTEX_LOCATION;
+  const location = options.location || DEFAULT_VERTEX_LOCATION;
   config.setProviderCred('google', { accessMethod: 'google-adc', project, region: location });
   config.markSetupComplete();
   return googleAuthStatus();
