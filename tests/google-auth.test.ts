@@ -78,6 +78,30 @@ describe('Google ADC & API-key auth', () => {
     expect(config.getProviderCred('google').accessMethod).toBe('api-key');
   });
 
+  it('supports `auth google adc --reuse` reading quota_project_id directly from ADC JSON', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const adcFile = path.join(tmpDir, 'adc.json');
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = adcFile;
+    fs.writeFileSync(adcFile, JSON.stringify({
+      type: 'authorized_user',
+      client_id: 'test-client',
+      quota_project_id: 'calliope-prod-gcp',
+    }));
+
+    await runGoogleAuthCommand(['adc', '--reuse', '--location', 'us-west1']);
+    expect(googleAdcSelected()).toBe(true);
+    const status = googleAuthStatus();
+    expect(status).toMatchObject({
+      accessMethod: 'google-adc',
+      adcConfigured: true,
+      adcType: 'authorized_user',
+      quotaProject: 'calliope-prod-gcp',
+      project: 'calliope-prod-gcp',
+      location: 'us-west1',
+    });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('calliope-prod-gcp'));
+  });
+
   it('rejects invalid auth google subcommands with usage error', async () => {
     await expect(runGoogleAuthCommand(['bogus'])).rejects.toThrow(GoogleAuthError);
     await expect(runGoogleAuthCommand(['status', 'extra'])).rejects.toThrow(GoogleAuthError);
