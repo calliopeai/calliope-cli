@@ -373,7 +373,7 @@ async function main(): Promise<void> {
 
   // Show warning if auto/god mode is enabled
   if (skipPermissions) {
-    console.log(`${getPaletteColor('accent')}⚡ AUTO MODE ENABLED${colors.reset}`);
+    console.log(`${getPaletteColor('accent')}* AUTO MODE ENABLED${colors.reset}`);
     console.log(`${colors.dim}   Tools execute without confirmation. Use wisely.${colors.reset}`);
     console.log();
   }

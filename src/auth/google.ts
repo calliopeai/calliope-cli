@@ -43,8 +43,12 @@ export function hasGoogleAdcCredentials(): boolean {
 }
 
 export function googleAdcSelected(): boolean {
-  const cred = config.getProviderCred('google');
-  return cred.accessMethod === 'google-adc' && !!cred.project && hasGoogleAdcCredentials();
+  try {
+    const cred = config.getProviderCred('google');
+    return cred.accessMethod === 'google-adc' && !!cred.project && hasGoogleAdcCredentials();
+  } catch {
+    return false;
+  }
 }
 
 function detectGcloudProject(): string | undefined {

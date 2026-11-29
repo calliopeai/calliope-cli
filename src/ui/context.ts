@@ -92,23 +92,23 @@ export function checkAndWarnContextLimit(
   const danger = getPaletteColor('error');
   switch (level) {
     case 'emergency':
-      message = `${danger}\x1b[1m🚨 EMERGENCY: Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
+      message = `${danger}\x1b[1m[EMERGENCY] Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
 ${danger}   Responses WILL be truncated. Take action NOW:\x1b[0m
 \x1b[2m   /compact - Auto-compress (recommended)
    /clear - Fresh start
    /branch new "save" - Save and branch\x1b[0m`;
       break;
     case 'critical':
-      message = `${danger}🔴 CRITICAL: Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
+      message = `${danger}[CRITICAL] Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
 \x1b[2m   Approaching limits. Action recommended:
    /compact | /clear | shorter messages\x1b[0m`;
       break;
     case 'warning':
-      message = `${getPaletteColor('warning')}⚠️  WARNING: Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
+      message = `${getPaletteColor('warning')}[WARN] Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
 \x1b[2m   Consider: /compact | /clear\x1b[0m`;
       break;
     case 'caution':
-      message = `${getPaletteColor('info')}💡 Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
+      message = `${getPaletteColor('info')}[INFO] Context at ${Math.round(percentage)}% (${used}K/${limitK}K)\x1b[0m
 \x1b[2m   Monitor usage. /compact for a summary\x1b[0m`;
       break;
     default:
@@ -119,12 +119,12 @@ ${danger}   Responses WILL be truncated. Take action NOW:\x1b[0m
   // corrupt the active TUI frame; fall back to console.log only outside Ink.
   if (addMessage) {
     const uiMessage = level === 'emergency'
-      ? `🚨 EMERGENCY: Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - responses will be truncated! Use /compact NOW`
+      ? `[EMERGENCY] Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - responses will be truncated! Use /compact NOW`
       : level === 'critical'
-      ? `🔴 CRITICAL: Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - consider /compact`
+      ? `[CRITICAL] Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - consider /compact`
       : level === 'warning'
-      ? `⚠️ Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - consider /compact`
-      : `💡 Context at ${Math.round(percentage)}% (${used}K/${limitK}K)`;
+      ? `[WARN] Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - consider /compact`
+      : `[INFO] Context at ${Math.round(percentage)}% (${used}K/${limitK}K)`;
     addMessage('system', uiMessage);
   } else {
     console.log(message + '\n');

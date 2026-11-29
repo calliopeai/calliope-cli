@@ -164,7 +164,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   useEffect(() => {
     if (providerErrorMessage && surfacedProviderErrorRef.current !== providerErrorMessage) {
       surfacedProviderErrorRef.current = providerErrorMessage;
-      addMessage('system', `⚠️ ${providerErrorMessage}`);
+      addMessage('system', `[!] ${providerErrorMessage}`);
     }
   }, [providerErrorMessage, addMessage]);
 
@@ -479,7 +479,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
       modal.setModalMode('none');
       modal.setPendingComplexPrompt(null);
     } else {
-      addMessage('system', '💡 Press Ctrl+C again to quit, or /exit.');
+      addMessage('system', 'Press Ctrl+C again to quit, or /exit.');
     }
   }, [isProcessing, modal, addMessage, setIsProcessing, setThinkingState, setStreamingResponse, setActivityState,
     setLoopActive, setEditingQueueIndex]);
@@ -636,7 +636,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     if (!submission) return;
 
     setMode('plan');
-    addMessage('system', '📋 Switched to Plan mode - I\'ll describe what I would do without executing.');
+    addMessage('system', 'Switched to Plan mode - I\'ll describe what I would do without executing.');
     saveUndoState();
     setIsProcessing(true);
     void runAgent(submission, 'plan').catch(error => { if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Turn failed'); }).finally(() => setIsProcessing(false));

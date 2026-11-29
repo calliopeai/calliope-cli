@@ -140,7 +140,7 @@ export function validateAndRepairMessagesImpl(ctx: AgentContext): boolean {
   }
 
   if (repaired) {
-    ctx.addMessage('system', '🔧 Repaired corrupted message history (missing tool results).');
+    ctx.addMessage('system', 'Repaired corrupted message history (missing tool results).');
   }
   return repaired;
 }
@@ -277,7 +277,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       },
       onCompression: result => {
         ctx.setContextTokens(ctx.estimateContextTokens());
-        ctx.addMessage('system', `🔄 Auto-compressed ${result.summarizedCount} messages using ${result.method} (${Math.round(result.originalTokens / 1000)}K → ${Math.round(result.compressedTokens / 1000)}K tokens)`);
+        ctx.addMessage('system', `Auto-compressed ${result.summarizedCount} messages using ${result.method} (${Math.round(result.originalTokens / 1000)}K → ${Math.round(result.compressedTokens / 1000)}K tokens)`);
       },
       onStreamReset: () => {
         flusher?.destroy(); flusher = createStreamFlusher(delta => { if (!ctx.signal?.aborted) ctx.setStreamingResponse(prev => prev + delta); });
@@ -318,7 +318,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
             content: response.content, timestamp: new Date() });
           ctx.setBreakerHealth?.(ctx.circuitBreaker.getHealth());
           if (breaker.tripped) {
-            ctx.addMessage('system', `⚠️ Circuit breaker tripped: ${breaker.breaker}\n${breaker.message}\n\nUse /breaker resume to continue, /breaker status for details.`);
+            ctx.addMessage('system', `[!] Circuit breaker tripped: ${breaker.breaker}\n${breaker.message}\n\nUse /breaker resume to continue, /breaker status for details.`);
             runErrorSummary = breaker.message;
             return 'stop';
           }
@@ -378,12 +378,12 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
         ctx.ledger?.recordAction(call.name, args, result.isError ? 'error' : 'ok', result.isError ? result.result : undefined);
         if (call.name === 'think' && !result.isError) ctx.addMessage('tool', output?.record.content ?? approvalDisplayText(String(args.thought || '')), false, output);
         else if (call.name === 'ask_question' && !result.isError) {
-          let question = `❓ ${String(args.question || '')}`;
+          let question = `[?] ${String(args.question || '')}`;
           if (typeof args.context === 'string') question += `\n   ${args.context}`;
           if (Array.isArray(args.options)) question += '\n' + args.options.map((o, i) => `   ${i + 1}. ${o}`).join('\n');
           ctx.addMessage('assistant', question);
         } else if (call.name === 'create_plan' && !result.isError) {
-          let plan = `📋 Plan: ${String(args.title || 'Plan')}\n`;
+          let plan = `Plan: ${String(args.title || 'Plan')}\n`;
           if (typeof args.reasoning === 'string') plan += `\n   ${args.reasoning}\n`;
           if (Array.isArray(args.steps)) plan += '\n' + args.steps.map((step, i) => `   ${i + 1}. [ ] ${step}`).join('\n');
           ctx.addMessage('assistant', plan + '\n\n   Switch to work mode (Shift+Tab) and reply to execute, or give feedback to revise.');
@@ -480,7 +480,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
 
       completedIterations = i + 1;
       ctx.setLoopIteration(completedIterations);
-      ctx.addMessage('system', `🔄 Loop iteration ${formatIterationProgress(completedIterations, maxIter)}`);
+      ctx.addMessage('system', `Loop iteration ${formatIterationProgress(completedIterations, maxIter)}`);
 
       // First iteration: send original prompt. Subsequent: send continuation.
       const iterationPrompt = i === 0
@@ -537,7 +537,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
 
     if (loopOutcome === 'running') {
       if (completionPromise) {
-        ctx.addMessage('system', `⚠️ Loop stopped after ${completedIterations} iteration${completedIterations === 1 ? '' : 's'} without matching completion promise "${completionPromise}".`);
+        ctx.addMessage('system', `[!] Loop stopped after ${completedIterations} iteration${completedIterations === 1 ? '' : 's'} without matching completion promise "${completionPromise}".`);
       } else {
         ctx.addMessage('system', `✅ Loop completed ${completedIterations} iteration${completedIterations === 1 ? '' : 's'}.`);
       }

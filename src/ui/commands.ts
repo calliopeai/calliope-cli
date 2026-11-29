@@ -405,7 +405,7 @@ File references: @filename, ./path, /absolute/path`;
       if (parts[1] === 'auto') {
         ctx.setMode('work');
         ctx.setConfirmMode(false);
-        ctx.addMessage('system', 'Mode: ⚡ Auto — work mode with tool confirmation prompts disabled for this REPL session. Project policy, scope, sandbox and orchestration authority still apply.');
+        ctx.addMessage('system', 'Mode: * Auto — work mode with tool confirmation prompts disabled for this REPL session. Project policy, scope, sandbox and orchestration authority still apply.');
       } else if (parts[1] && ['plan', 'hybrid', 'work'].includes(parts[1])) {
         const m = parts[1] as Mode;
         ctx.setMode(m);
@@ -413,7 +413,7 @@ File references: @filename, ./path, /absolute/path`;
         ctx.addMessage('system', `Mode: ${MODE_CONFIG[m].icon} ${MODE_CONFIG[m].label} - ${MODE_CONFIG[m].description}`);
       } else {
         const currentConfig = MODE_CONFIG[ctx.mode];
-        ctx.addMessage('system', `Mode: ${ctx.confirmMode ? `${currentConfig.icon} ${currentConfig.label}` : '⚡ Auto'}\nOptions: plan (\u{1F4CB}), hybrid (\u{1F504}), work (\u{1F527}), auto (⚡)\nUse Shift+Tab to cycle safe modes`);
+        ctx.addMessage('system', `Mode: ${ctx.confirmMode ? `${currentConfig.icon} ${currentConfig.label}` : '* Auto'}\nOptions: plan, hybrid, work, auto\nUse Shift+Tab to cycle safe modes`);
       }
       break;
 
@@ -978,7 +978,7 @@ Stop a running loop with /loop stop`);
 
       if (trustSubCmd === 'status') {
         const trust = checkTrust(getActiveProjectDir(ctx));
-        ctx.addMessage('system', `Trust: ${trust.trusted ? '✓ Trusted' : '✗ Untrusted'}\n${trust.reason}${trust.changed ? '\n⚠️ CALLIOPE.md has changed since trust was granted' : ''}`);
+        ctx.addMessage('system', `Trust: ${trust.trusted ? '✓ Trusted' : '✗ Untrusted'}\n${trust.reason}${trust.changed ? '\n[!] CALLIOPE.md has changed since trust was granted' : ''}`);
       } else if (trustSubCmd === 'add' || trustSubCmd === 'yes') {
         const dir = parts[2] || getActiveProjectDir(ctx);
         trustProject(dir, parts.slice(3).join(' ') || undefined);

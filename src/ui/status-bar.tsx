@@ -91,7 +91,7 @@ function StatusBarInner({
     <Box flexDirection="column">
       <Separator />
       <Text dimColor wrap="truncate-end">
-        {confirmMode ? <>{modeConfig.icon} {modeConfig.label}</> : <Text color={accentColor}>⚡ Auto</Text>}
+        {confirmMode ? <>{modeConfig.icon} {modeConfig.label}</> : <Text color={accentColor}>* Auto</Text>}
         {' │ '}
         {provider}:{displayModel}
         {' │ '}

@@ -140,7 +140,7 @@ export function ErrorFallback({
   return (
     <Box flexDirection="column" padding={1}>
       <Box marginBottom={1}>
-        <Text color={getInkColor('error')} bold>⚠️  Calliope encountered an error</Text>
+        <Text color={getInkColor('error')} bold>[!] Calliope encountered an error</Text>
       </Box>
 
       <Box flexDirection="column" marginBottom={1} borderStyle="round" borderColor={getInkColor('error')} padding={1}>

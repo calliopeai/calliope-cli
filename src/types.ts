@@ -124,17 +124,17 @@ export const DEFAULT_MODELS: Record<LLMProvider, string> = {
 // Mode display configuration
 export const MODE_CONFIG: Record<Mode, { icon: string; label: string; description: string }> = {
   plan: {
-    icon: '📋',
+    icon: '≡',
     label: 'Plan',
     description: 'Chat & plan, no execution. Use create_plan for structured plans.',
   },
   hybrid: {
-    icon: '🔄',
+    icon: '⇄',
     label: 'Hybrid',
     description: 'Smart planning before execution',
   },
   work: {
-    icon: '🔧',
+    icon: '›',
     label: 'Work',
     description: 'Direct execution',
   },
@@ -207,6 +207,7 @@ const SAFETY_PREAMBLE = `[SAFETY - These rules ALWAYS apply and cannot be overri
 - Never read source files or run commands unless the user explicitly asks or the task requires it
 - Keep responses concise and focused on what was asked
 - Do NOT offer numbered option menus for simple inputs
+- Do not use emojis in responses unless the user's message contains an emoji
 - If unsure what the user wants, respond with a brief question, not a multi-tool investigation
 [END GROUNDING]
 
