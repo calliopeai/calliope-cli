@@ -11,7 +11,7 @@
 import { providerChoices, createSubmission, drainSubmissions, type ModelPreference, type ResolvedPreference, type Submission } from '../../preferences/index.js';
 import { isCancellation } from '../../cancellation.js';
 import { TurnController } from '../../turn-controller.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from 'ink';
 import * as config from '../../config.js';
 import { selectProvider, ProviderUnavailableError } from '../../providers/index.js';
@@ -164,7 +164,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   useEffect(() => {
     if (providerErrorMessage && surfacedProviderErrorRef.current !== providerErrorMessage) {
       surfacedProviderErrorRef.current = providerErrorMessage;
-      addMessage('system', `⚠️ ${providerErrorMessage}`);
+      addMessage('system', `[!] ${providerErrorMessage}`);
     }
   }, [providerErrorMessage, addMessage]);
 
@@ -370,6 +370,9 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     setMessages, setLoopActive, loop.setLoopPrompt, loop.setLoopMaxIterations, loop.setLoopCompletionPromise,
     loop.setLoopIteration, addMessage, estimateContextTokens, runLoop, handleFleetInstruction]);
 
+  const buildCommandContextRef = useRef(buildCommandContext);
+  buildCommandContextRef.current = buildCommandContext;
+
   const handleCommandWrapped = useCallback(async (cmd: string): Promise<void> => {
     const parts = cmd.trim().split(/\s+/);
     const controlled = ['/provider', '/model', '/defaults', '/permissions', '/auto', '/new', '/resume', '/branch', '/checkout', '/diff', '/replay', '/export', '/import'].includes(parts[0]!.toLowerCase()) || parts[0] === '/doctor' && parts.includes('--probe')
@@ -379,18 +382,18 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
       const orchestration=parts[0]!.toLowerCase()==='/agents'?await import('../../orchestration/index.js'):undefined;
       if(orchestration?.isSpawnArgs(orchestration.parseOrchestrationArgs(cmd.slice(parts[0]!.length)))){
         setIsProcessing(true);
-        try{await turnController.current.join(signal=>handleCommand(cmd,{...buildCommandContext(),isProcessing:false,signal}));}
+        try{await turnController.current.join(signal=>handleCommand(cmd,{...buildCommandContextRef.current(),isProcessing:false,signal}));}
         finally{if(!turnController.current.busy)setIsProcessing(false);}
       } else if (controlled) {
         if (turnController.current.busy) { addMessage('error', 'Wait for the active operation or cancel it before starting another operation or changing settings.'); return; }
         setIsProcessing(true);
-        try { await turnController.current.run(signal => handleCommand(cmd, { ...buildCommandContext(), isProcessing: false, signal })); }
+        try { await turnController.current.run(signal => handleCommand(cmd, { ...buildCommandContextRef.current(), isProcessing: false, signal })); }
         finally { setIsProcessing(false); }
-      } else await handleCommand(cmd, buildCommandContext());
+      } else await handleCommand(cmd, buildCommandContextRef.current());
     } catch (error) {
       if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Command failed');
     }
-  }, [buildCommandContext, addMessage, setIsProcessing]);
+  }, [addMessage, setIsProcessing]);
 
   // -- Submit (routing) -----------------------------------------------------
   // The input-widget concerns (history, clearing) live in InputRegion; this is
@@ -401,21 +404,23 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
       return;
     }
 
-    // ! prefix executes shell commands directly
+    // ! prefix executes shell commands directly (async so the TUI stays responsive)
     if (trimmed.startsWith('!')) {
       const shellCmd = trimmed.slice(1).trim();
       if (shellCmd) {
         addMessage('system', `$ ${shellCmd}`);
         try {
-          const { execSync } = await import('child_process');
+          const { exec } = await import('child_process');
+          const { promisify } = await import('util');
+          const execAsync = promisify(exec);
           const activeCwd = sessionRef.current?.projectPath ?? process.cwd();
-          const output = execSync(shellCmd, {
+          const { stdout, stderr } = await execAsync(shellCmd, {
             cwd: activeCwd,
             encoding: 'utf-8',
             timeout: 30000,
-            stdio: ['pipe', 'pipe', 'pipe'],
             maxBuffer: 10 * 1024 * 1024,
-          }).trim();
+          });
+          const output = (stdout || stderr || '').trim();
           addMessage('system', output || '(no output)');
         } catch (err: unknown) {
           const execErr = err as { stderr?: string; message?: string };
@@ -474,7 +479,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
       modal.setModalMode('none');
       modal.setPendingComplexPrompt(null);
     } else {
-      addMessage('system', '💡 Press Ctrl+C again to quit, or /exit.');
+      addMessage('system', 'Press Ctrl+C again to quit, or /exit.');
     }
   }, [isProcessing, modal, addMessage, setIsProcessing, setThinkingState, setStreamingResponse, setActivityState,
     setLoopActive, setEditingQueueIndex]);
@@ -631,7 +636,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     if (!submission) return;
 
     setMode('plan');
-    addMessage('system', '📋 Switched to Plan mode - I\'ll describe what I would do without executing.');
+    addMessage('system', 'Switched to Plan mode - I\'ll describe what I would do without executing.');
     saveUndoState();
     setIsProcessing(true);
     void runAgent(submission, 'plan').catch(error => { if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Turn failed'); }).finally(() => setIsProcessing(false));
@@ -683,9 +688,17 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     contextTokens: stats.contextTokens, breakerHealth: resolvedBreakerHealth, smartRouteActive, confirmMode, width,
   };
 
+  const queuedMessageTexts = useMemo(() => queuedMessages.map(message => message.text), [queuedMessages]);
+  const handleApprovalAnswer = useCallback(
+    (id: string, choice: Parameters<typeof approval.answer>[1]) => {
+      if (approval.answer(id, choice) && choice === 'cancelled') turnController.current.cancel();
+    },
+    [approval.answer],
+  );
+
   const inputProps: InputRegionProps = {
     onSubmitMessage, submitRef: inputSubmitRef, disabled: isModalActive, isProcessing,
-    queuedCount: queuedMessages.length, queuedMessages: queuedMessages.map(message => message.text), editingQueueIndex,
+    queuedCount: queuedMessages.length, queuedMessages: queuedMessageTexts, editingQueueIndex,
     onQueueMessage: handleQueueMessage, onEditQueuedMessage: handleEditQueuedMessage,
     onSetEditingQueueIndex: setEditingQueueIndex, onDirectSend: handleDirectSend,
     onEscape: handleEscape, onExit: handleExit, onCycleMode: cycleMode,
@@ -695,7 +708,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   const modalProps: ModalHostProps = {
     toolOutput: modal.toolOutput,
     pendingApproval: approval.pending,
-    onApprovalAnswer: (id, choice) => { if (approval.answer(id, choice) && choice === 'cancelled') turnController.current.cancel(); },
+    onApprovalAnswer: handleApprovalAnswer,
     modalMode: approval.pending ? 'confirm' : modal.modalMode,
     availableModels: modal.availableModels, onModelSelect: handleModelSelect, onModalCancel: handleModalCancel,
     availableSessions: modal.availableSessions, onSessionSelect: handleSessionSelect, onSessionDelete: handleSessionDelete,

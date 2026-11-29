@@ -118,7 +118,7 @@ export function ComplexityWarning({
 
   return (
     <Box flexDirection="column" marginY={1} borderStyle="round" borderColor={getInkColor('warning')} paddingX={1}>
-      <Text color={getInkColor('warning')} bold>🔍 Operation Preview</Text>
+      <Text color={getInkColor('warning')} bold>Operation Preview</Text>
       <Text> </Text>
       <Text dimColor>{reason}</Text>
 

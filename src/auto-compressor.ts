@@ -8,7 +8,7 @@ import { ExecutionLimitError } from './execution/types.js';
 
 import { throwIfCancelled } from './cancellation.js';
 import { chat } from './providers/index.js';
-import { summarizeMessages, validateMessageHistory } from './summarization.js';
+import { summarizeMessages, validateMessageHistory, findSafeSplitPoint } from './summarization.js';
 import { estimateInputTokens } from './context-tokens.js';
 import type { Message as LLMMessage, LLMProvider, Tool } from './types.js';
 
@@ -129,12 +129,18 @@ export async function llmSummarize(
   request?: CompressionRequest,
 ): Promise<string | null> {
   try {
-    // Build conversation text for the summarizer
+    // Build conversation text for the summarizer (including compact tool call signatures)
     const conversationText = messages.map(m => {
       const content = typeof m.content === 'string' ? m.content :
         m.content.filter(b => b.type === 'text').map(b => (b as { text: string }).text).join('\n');
+      const toolSummary = m.toolCalls && m.toolCalls.length > 0
+        ? ` [tools: ${m.toolCalls.map(tc => {
+            const target = (tc.arguments as Record<string, unknown>).path ?? (tc.arguments as Record<string, unknown>).command ?? '';
+            return target ? `${tc.name}(${String(target).slice(0, 60)})` : tc.name;
+          }).join(', ')}]`
+        : '';
       const prefix = m.role === 'user' ? 'User' : m.role === 'assistant' ? 'Assistant' : m.role === 'tool' ? 'Tool' : 'System';
-      return `${prefix}: ${content.slice(0, 2000)}`;  // Cap per-message length
+      return `${prefix}: ${content.slice(0, 2000)}${toolSummary}`;  // Cap per-message length
     }).join('\n\n');
 
     const emptyTools: Tool[] = [];
@@ -168,6 +174,39 @@ export interface CompressionResult {
   compressedTokens: number;
   summarizedCount: number;
   summary?: string;
+}
+
+const PRUNE_TOOL_OUTPUT_THRESHOLD_CHARS = 2000;
+
+/**
+ * Lightweight pre-compaction pass: replace verbose stale tool outputs older than
+ * `preserveRecent` non-system messages with compact stubs before paying for a full
+ * LLM compaction call.
+ */
+export function pruneStaleToolOutputs(
+  messages: LLMMessage[],
+  preserveRecent: number,
+): { messages: LLMMessage[]; prunedCount: number } {
+  const nonSystemIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]!.role !== 'system') nonSystemIndices.push(i);
+  }
+  const cutoffPos = Math.max(0, nonSystemIndices.length - preserveRecent);
+  const cutoffIndex = cutoffPos < nonSystemIndices.length ? nonSystemIndices[cutoffPos]! : messages.length;
+
+  let prunedCount = 0;
+  const result = messages.map((m, idx) => {
+    if (idx < cutoffIndex && m.role === 'tool' && typeof m.content === 'string' && m.content.length > PRUNE_TOOL_OUTPUT_THRESHOLD_CHARS) {
+      prunedCount++;
+      const preview = m.content.slice(0, 200).replace(/\s+/g, ' ').trim();
+      return {
+        ...m,
+        content: `[Pruned prior tool output (${m.content.length} chars): ${preview}...]`,
+      };
+    }
+    return m;
+  });
+  return { messages: result, prunedCount };
 }
 
 /**
@@ -208,11 +247,30 @@ export async function autoCompress(
     : contextLimit >= 8000 && contextLimit < 16000 ? Math.min(config.preserveRecent, 4)
     : contextLimit >= 16000 && contextLimit < 32000 ? Math.min(config.preserveRecent, 6)
     : config.preserveRecent;
-  const systemMessages = messages.filter(m => m.role === 'system');
-  const nonSystem = messages.filter(m => m.role !== 'system');
+
+  // Stage 1: try lightweight stale tool-output pruning before paying for full compaction
+  const pruned = pruneStaleToolOutputs(messages, effectivePreserve);
+  if (pruned.prunedCount > 0) {
+    const prunedTokens = estimateInputTokens(pruned.messages, tools);
+    if (!getAutoCompressorStatus(prunedTokens, contextLimit).isAboveTriggerThreshold) {
+      return {
+        compressed: true,
+        method: 'heuristic',
+        messages: pruned.messages,
+        originalTokens: currentTokens,
+        compressedTokens: prunedTokens,
+        summarizedCount: pruned.prunedCount,
+      };
+    }
+  }
+
+  const workingMessages = pruned.prunedCount > 0 ? pruned.messages : messages;
+  const systemMessages = workingMessages.filter(m => m.role === 'system');
+  const nonSystem = workingMessages.filter(m => m.role !== 'system');
   const preserveCount = Math.min(effectivePreserve, nonSystem.length);
-  const toSummarize = nonSystem.slice(0, nonSystem.length - preserveCount);
-  const toKeep = nonSystem.slice(nonSystem.length - preserveCount);
+  const splitIndex = findSafeSplitPoint(nonSystem, Math.max(0, nonSystem.length - preserveCount));
+  const toSummarize = nonSystem.slice(0, splitIndex);
+  const toKeep = nonSystem.slice(splitIndex);
 
   if (toSummarize.length === 0) {
     return {

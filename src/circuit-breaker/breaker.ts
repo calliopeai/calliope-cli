@@ -461,6 +461,11 @@ export class CircuitBreaker {
     return { tripped: false };
   }
 
+  /** Reset per-turn iteration timer so idle time between user prompts never trips wall-clock. */
+  beginTurn(): void {
+    this.lastIterationStart = 0;
+  }
+
   private checkWallClock(_data: IterationData): BreakerCheckResult {
     const type: BreakerType = 'wall-clock';
     if (this.states.get(type) === 'open') return { tripped: false };

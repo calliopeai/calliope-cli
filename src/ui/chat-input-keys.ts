@@ -7,6 +7,7 @@
  * is identical to the inline handler it replaced.
  */
 
+import { isDebugEnabled } from './debug-log.js';
 import type { Key } from 'ink';
 import type { Mode } from '../types.js';
 import { SLASH_COMMANDS, PATH_COMMANDS, getPathCompletions, getSmartCommandSuggestions } from './completions.js';
@@ -53,7 +54,9 @@ export function handleChatInputKey(input: string, key: Key, ctx: ChatInputKeyCtx
   } = ctx;
 
   const currentValue = valueRef.current;
-  log(`key: "${input}" ${JSON.stringify(key)} val="${currentValue}" disabled=${disabled}`);
+  if (isDebugEnabled()) {
+    log(`key: "${input}" ${JSON.stringify(key)} val="${currentValue}" disabled=${disabled}`);
+  }
 
   // ESC to exit (always works)
   if (key.escape) {

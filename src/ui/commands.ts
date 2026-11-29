@@ -59,6 +59,7 @@ export const COMMAND_NAMES = [
   '/tools',
   '/run',
   '/orchestrate',
+  '/panel',
   '/brain',
   '/kg',
   '/improve',
@@ -404,7 +405,7 @@ File references: @filename, ./path, /absolute/path`;
       if (parts[1] === 'auto') {
         ctx.setMode('work');
         ctx.setConfirmMode(false);
-        ctx.addMessage('system', 'Mode: ⚡ Auto — work mode with tool confirmation prompts disabled for this REPL session. Project policy, scope, sandbox and orchestration authority still apply.');
+        ctx.addMessage('system', 'Mode: * Auto — work mode with tool confirmation prompts disabled for this REPL session. Project policy, scope, sandbox and orchestration authority still apply.');
       } else if (parts[1] && ['plan', 'hybrid', 'work'].includes(parts[1])) {
         const m = parts[1] as Mode;
         ctx.setMode(m);
@@ -412,7 +413,7 @@ File references: @filename, ./path, /absolute/path`;
         ctx.addMessage('system', `Mode: ${MODE_CONFIG[m].icon} ${MODE_CONFIG[m].label} - ${MODE_CONFIG[m].description}`);
       } else {
         const currentConfig = MODE_CONFIG[ctx.mode];
-        ctx.addMessage('system', `Mode: ${ctx.confirmMode ? `${currentConfig.icon} ${currentConfig.label}` : '⚡ Auto'}\nOptions: plan (\u{1F4CB}), hybrid (\u{1F504}), work (\u{1F527}), auto (⚡)\nUse Shift+Tab to cycle safe modes`);
+        ctx.addMessage('system', `Mode: ${ctx.confirmMode ? `${currentConfig.icon} ${currentConfig.label}` : '* Auto'}\nOptions: plan, hybrid, work, auto\nUse Shift+Tab to cycle safe modes`);
       }
       break;
 
@@ -977,7 +978,7 @@ Stop a running loop with /loop stop`);
 
       if (trustSubCmd === 'status') {
         const trust = checkTrust(getActiveProjectDir(ctx));
-        ctx.addMessage('system', `Trust: ${trust.trusted ? '✓ Trusted' : '✗ Untrusted'}\n${trust.reason}${trust.changed ? '\n⚠️ CALLIOPE.md has changed since trust was granted' : ''}`);
+        ctx.addMessage('system', `Trust: ${trust.trusted ? '✓ Trusted' : '✗ Untrusted'}\n${trust.reason}${trust.changed ? '\n[!] CALLIOPE.md has changed since trust was granted' : ''}`);
       } else if (trustSubCmd === 'add' || trustSubCmd === 'yes') {
         const dir = parts[2] || getActiveProjectDir(ctx);
         trustProject(dir, parts.slice(3).join(' ') || undefined);
@@ -1132,6 +1133,49 @@ Stop a running loop with /loop stop`);
       } else {
         ctx.addMessage('error', `Failed to restore: checkpoint index ${idx} not found for ${restorePath}`);
       }
+      break;
+    }
+
+    case '/panel': {
+      const rest = cmd.slice(command.length).trim();
+      if (!rest || rest === 'help' || rest === '--help') {
+        ctx.addMessage('system',
+          'Multi-model agent panel (live discovery, zero hardcoded models):\n' +
+          '  /panel discover [query]          — search live models across configured providers\n' +
+          '  /panel <m1, m2, ...> -- <goal>   — resolve models and stage a panel orchestration plan\n' +
+          '  Example: /panel neon, astra -- review our auth architecture',
+        );
+        break;
+      }
+      const { discoverModelsAcrossProviders, buildAgentPanelPlan } = await import('../self-config.js');
+      if (parts[1]?.toLowerCase() === 'discover') {
+        const query = rest.slice('discover'.length).trim() || undefined;
+        const { matches, configuredProviders } = await discoverModelsAcrossProviders(query, ctx.signal);
+        if (matches.length === 0) {
+          ctx.addMessage('system', query
+            ? `No live models matched "${query}" across [${configuredProviders.join(', ') || 'none'}].`
+            : `No live models discovered across [${configuredProviders.join(', ') || 'none'}].`);
+        } else {
+          const lines = matches.slice(0, 20).map(m =>
+            `  - ${m.provider}:${m.model.id}${m.model.name && m.model.name !== m.model.id ? ` (${m.model.name})` : ''}`
+          );
+          ctx.addMessage('system', `Matched ${matches.length} live model(s):\n${lines.join('\n')}`);
+        }
+        break;
+      }
+      const sepIdx = rest.indexOf('--');
+      const modelsPart = (sepIdx >= 0 ? rest.slice(0, sepIdx) : rest).trim();
+      const goal = (sepIdx >= 0 ? rest.slice(sepIdx + 2) : '').trim() || 'Evaluate and advise on the current workspace';
+      const requestedModels = modelsPart.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+      const panelMode = ctx.mode === 'work' ? 'work' : ctx.mode === 'plan' ? 'plan' : 'review';
+      const built = await buildAgentPanelPlan({
+        goal,
+        models: requestedModels,
+        cwd: process.cwd(),
+        mode: panelMode,
+        signal: ctx.signal,
+      });
+      ctx.addMessage(built.ok ? 'system' : 'error', built.message);
       break;
     }
 

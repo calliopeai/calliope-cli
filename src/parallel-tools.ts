@@ -42,47 +42,34 @@ export interface ParallelExecutionPlan {
 // ============================================================================
 
 // Known tool dependencies
+const READ_ONLY_TOOLS = new Set([
+  'read_file', 'list_files', 'glob', 'grep', 'think', 'web_search',
+  'brain_search', 'brain_entity', 'check_agent',
+]);
+
+const MUTATING_FILE_TOOLS = new Set(['write_file', 'edit_file']);
+
 const TOOL_DEPENDENCIES: Record<string, ToolDependency> = {
-  read_file: {
-    name: 'read_file',
-    dependsOn: [],
-    outputs: ['file_content'],
-  },
-  write_file: {
-    name: 'write_file',
-    dependsOn: ['file_content'],  // Often depends on reading first
-    outputs: ['file_modified'],
-  },
-  shell: {
-    name: 'shell',
-    dependsOn: [],  // Can depend on file changes
-    outputs: ['shell_output'],
-  },
-  list_files: {
-    name: 'list_files',
-    dependsOn: [],
-    outputs: ['file_list'],
-  },
-  think: {
-    name: 'think',
-    dependsOn: [],
-    outputs: ['thought'],
-  },
-  execute_code: {
-    name: 'execute_code',
-    dependsOn: [],
-    outputs: ['code_output'],
-  },
-  web_search: {
-    name: 'web_search',
-    dependsOn: [],
-    outputs: ['search_results'],
-  },
-  git: {
-    name: 'git',
-    dependsOn: ['file_modified'],  // Git commands often follow file changes
-    outputs: ['git_output'],
-  },
+  read_file: { name: 'read_file', dependsOn: [], outputs: ['file_read'] },
+  write_file: { name: 'write_file', dependsOn: [], outputs: ['file_modified'] },
+  edit_file: { name: 'edit_file', dependsOn: [], outputs: ['file_modified'] },
+  list_files: { name: 'list_files', dependsOn: [], outputs: ['file_list'] },
+  glob: { name: 'glob', dependsOn: [], outputs: ['file_list'] },
+  grep: { name: 'grep', dependsOn: [], outputs: ['search_results'] },
+  shell: { name: 'shell', dependsOn: ['file_modified'], outputs: ['shell_output', 'file_modified'] },
+  think: { name: 'think', dependsOn: [], outputs: ['thought'] },
+  execute_code: { name: 'execute_code', dependsOn: ['file_modified'], outputs: ['code_output'] },
+  web_search: { name: 'web_search', dependsOn: [], outputs: ['search_results'] },
+  git: { name: 'git', dependsOn: ['file_modified'], outputs: ['git_output', 'file_modified'] },
+  brain_search: { name: 'brain_search', dependsOn: [], outputs: ['search_results'] },
+  brain_entity: { name: 'brain_entity', dependsOn: [], outputs: ['search_results'] },
+  mermaid: { name: 'mermaid', dependsOn: [], outputs: ['diagram'] },
+  configure: { name: 'configure', dependsOn: [], outputs: ['config_modified'] },
+  ask_question: { name: 'ask_question', dependsOn: [], outputs: ['user_input'] },
+  create_plan: { name: 'create_plan', dependsOn: [], outputs: ['plan'] },
+  spawn_agent: { name: 'spawn_agent', dependsOn: [], outputs: ['agent_id'] },
+  check_agent: { name: 'check_agent', dependsOn: ['agent_id'], outputs: ['agent_status'] },
+  cancel_agent: { name: 'cancel_agent', dependsOn: ['agent_id'], outputs: ['agent_status'] },
 };
 
 // ============================================================================
@@ -153,6 +140,12 @@ export function analyzeDependencies(toolCalls: ToolCall[]): ParallelExecutionPla
   return { stages, dependencies };
 }
 
+function normalizeToolPath(args: Record<string, unknown>): string | undefined {
+  const raw = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : undefined;
+  if (!raw) return undefined;
+  return raw.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/^\.\//, '');
+}
+
 /**
  * Check if one tool call depends on another
  */
@@ -165,6 +158,11 @@ function hasDependency(current: ToolCall, previous: ToolCall): boolean {
     return true;
   }
 
+  // Two pure read-only tools never conflict with each other
+  if (READ_ONLY_TOOLS.has(current.name) && READ_ONLY_TOOLS.has(previous.name)) {
+    return false;
+  }
+
   // Check output/input matching
   for (const output of prevDef.outputs) {
     if (currentDef.dependsOn.includes(output)) {
@@ -172,25 +170,23 @@ function hasDependency(current: ToolCall, previous: ToolCall): boolean {
     }
   }
 
-  // Check file path dependencies
-  const currentArgs = current.arguments as Record<string, unknown>;
-  const prevArgs = previous.arguments as Record<string, unknown>;
-
-  // If both operate on the same file, they depend on each other
-  if (currentArgs.path && prevArgs.path && currentArgs.path === prevArgs.path) {
+  // Shell/git/configure mutations act as barriers for subsequent reads/writes
+  if ((previous.name === 'shell' || previous.name === 'git' || previous.name === 'configure') &&
+      (MUTATING_FILE_TOOLS.has(current.name) || READ_ONLY_TOOLS.has(current.name))) {
     return true;
   }
 
-  // Write after read dependency
-  if (current.name === 'write_file' && previous.name === 'read_file') {
-    if (currentArgs.path === prevArgs.path) {
-      return true;
-    }
+  // Check normalized file path dependencies (read-after-write, write-after-read, write-after-write on same path)
+  const currentPath = normalizeToolPath(current.arguments as Record<string, unknown>);
+  const prevPath = normalizeToolPath(previous.arguments as Record<string, unknown>);
+  if (currentPath && prevPath && currentPath === prevPath) {
+    return true;
   }
 
-  // Shell commands that might depend on file changes
-  if (current.name === 'shell' && previous.name === 'write_file') {
-    return true;  // Conservative: assume shell might need the file
+  // Directory listing/search after a file mutation depends on the mutation
+  if ((current.name === 'list_files' || current.name === 'glob' || current.name === 'grep') &&
+      MUTATING_FILE_TOOLS.has(previous.name)) {
+    return true;
   }
 
   return false;

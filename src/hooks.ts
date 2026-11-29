@@ -115,6 +115,12 @@ function hooksFileIsSafe(): boolean {
   }
 }
 
+let hooksCache: { exists: boolean; mtimeMs: number; size: number; mode: number; hooks: Hook[] } | undefined;
+
+export function clearHooksCache(): void {
+  hooksCache = undefined;
+}
+
 /**
  * Load hooks configuration.
  *
@@ -124,16 +130,31 @@ function hooksFileIsSafe(): boolean {
  * loose permissions.
  */
 export function loadHooks(): Hook[] {
-  ensureHooksDir();
-  if (!fs.existsSync(HOOKS_FILE)) {
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(HOOKS_FILE);
+  } catch {
+    hooksCache = undefined;
+    ensureHooksDir();
     return [];
   }
-  if (!hooksFileIsSafe()) {
+  if (st.mode & 0o022) {
+    debugLog(
+      `Refusing to load hooks.json: file is group/world-writable (mode ${(st.mode & 0o777).toString(8)}). ` +
+        `Run: chmod 600 ${HOOKS_FILE}`
+    );
+    hooksCache = undefined;
     return [];
+  }
+  if (hooksCache && hooksCache.exists && hooksCache.mtimeMs === st.mtimeMs && hooksCache.size === st.size && hooksCache.mode === st.mode) {
+    return hooksCache.hooks;
   }
   try {
-    return JSON.parse(fs.readFileSync(HOOKS_FILE, 'utf-8'));
+    const parsed = JSON.parse(fs.readFileSync(HOOKS_FILE, 'utf-8')) as Hook[];
+    hooksCache = { exists: true, mtimeMs: st.mtimeMs, size: st.size, mode: st.mode, hooks: parsed };
+    return parsed;
   } catch {
+    hooksCache = undefined;
     return [];
   }
 }
@@ -143,6 +164,7 @@ export function loadHooks(): Hook[] {
  * trusted command list is not exposed to or writable by other users.
  */
 export function saveHooks(hooks: Hook[]): void {
+  hooksCache = undefined;
   ensureHooksDir();
   fs.writeFileSync(HOOKS_FILE, JSON.stringify(hooks, null, 2), { mode: 0o600 });
   // writeFileSync `mode` only applies on create; enforce perms on existing files too.
@@ -229,9 +251,13 @@ async function runHookCommand(
       CALLIOPE_ERROR: context.error || '',
     };
 
-    // For tool args, serialize to JSON
+    // For tool args, serialize to JSON with a safe env cap to avoid E2BIG on large write_file payloads
+    const MAX_ENV_TOOL_ARGS_BYTES = 16384;
     if (context.toolArgs) {
-      env.CALLIOPE_TOOL_ARGS = JSON.stringify(context.toolArgs);
+      const serialized = JSON.stringify(context.toolArgs);
+      env.CALLIOPE_TOOL_ARGS = serialized.length > MAX_ENV_TOOL_ARGS_BYTES
+        ? serialized.slice(0, MAX_ENV_TOOL_ARGS_BYTES)
+        : serialized;
     }
 
     // `detached` puts the shell and its children in their own process group so
@@ -241,6 +267,7 @@ async function runHookCommand(
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
     });
+    proc.stdin?.end();
 
     let stdout = '';
     let stderr = '';
@@ -248,11 +275,15 @@ async function runHookCommand(
     let killTimer: ReturnType<typeof setTimeout> | undefined;
 
     proc.stdout?.on('data', (data) => {
-      stdout = (stdout + data.toString()).slice(0,65536);
+      if (stdout.length < 65536) {
+        stdout = (stdout + data.toString()).slice(0, 65536);
+      }
     });
 
     proc.stderr?.on('data', (data) => {
-      stderr = (stderr + data.toString()).slice(0,65536);
+      if (stderr.length < 65536) {
+        stderr = (stderr + data.toString()).slice(0, 65536);
+      }
     });
 
     // Signal the whole process group (negative pid) so the shell's children die

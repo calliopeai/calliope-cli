@@ -43,6 +43,28 @@ export function getToolIcon(toolName: string): string {
 // Components
 // ============================================================================
 
+const MARKDOWN_CACHE_LIMIT = 200;
+const markdownRenderCache = new Map<string, string[]>();
+
+function renderMarkdownLinesCached(content: string): string[] {
+  const cached = markdownRenderCache.get(content);
+  if (cached) return cached;
+  const rendered = renderMarkdown(content);
+  const lines = rendered.split('\n').reduce((acc: string[], line) => {
+    if (line === '' && acc.length > 0 && acc[acc.length - 1] === '') {
+      return acc;
+    }
+    acc.push(line);
+    return acc;
+  }, []);
+  if (markdownRenderCache.size >= MARKDOWN_CACHE_LIMIT) {
+    const oldest = markdownRenderCache.keys().next().value;
+    if (oldest !== undefined) markdownRenderCache.delete(oldest);
+  }
+  markdownRenderCache.set(content, lines);
+  return lines;
+}
+
 function MessageItemInner({ msg, collapse }: { msg: UIMessage; collapse?: CollapseSettings }) {
   // Determine if this tool should be collapsed
   const shouldCollapseThisTool = collapse?.collapseTools &&
@@ -73,16 +95,8 @@ function MessageItemInner({ msg, collapse }: { msg: UIMessage; collapse?: Collap
       );
 
     case 'assistant': {
-      // Render markdown with syntax highlighting
-      const rendered = renderMarkdown(msg.content);
-      // Collapse consecutive blank lines to single blank line
-      const lines = rendered.split('\n').reduce((acc: string[], line) => {
-        if (line === '' && acc.length > 0 && acc[acc.length - 1] === '') {
-          return acc;
-        }
-        acc.push(line);
-        return acc;
-      }, []);
+      // Render markdown with syntax highlighting (LRU-cached across <Static> remounts)
+      const lines = renderMarkdownLinesCached(msg.content);
 
       const hasBorders = skin.borders.style !== 'none';
 

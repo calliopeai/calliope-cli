@@ -18,7 +18,7 @@
  * because its `messages`/`collapseSettings` props are unchanged.
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Box, Text } from 'ink';
 import { getInkColor } from '../../hud/api.js';
 import type { UIMessage, CollapseSettings, ThinkingState, ActivityState } from '../types.js';
@@ -81,11 +81,17 @@ function TranscriptRegionInner({
     }
   }, [isProcessing, thinkingState, streamingResponse]);
 
-  // Streaming response block (reused across layouts)
+  const handleTransitionComplete = useCallback(() => setTransition(null), []);
+
+  // Streaming response block (memoized split to avoid recreating arrays on unrelated live updates)
+  const streamingLines = useMemo(
+    () => (streamingResponse ? streamingResponse.split('\n') : []),
+    [streamingResponse],
+  );
   const StreamingResponseBox = streamingResponse ? (
     <Box flexDirection="column">
       <Text color={getInkColor('assistant')}>✧ Calliope:</Text>
-      {streamingResponse.split('\n').map((line, i) => (
+      {streamingLines.map((line, i) => (
         <Text key={i}><Text color={getInkColor('border')}>│</Text> {line}</Text>
       ))}
       <Text color={getInkColor('primary')}>▌</Text>
@@ -99,7 +105,7 @@ function TranscriptRegionInner({
         <StateTransition
           from={transition.from as ProcPhase}
           to={transition.to as ProcPhase}
-          onComplete={() => setTransition(null)}
+          onComplete={handleTransitionComplete}
         />
       )}
       {isProcessing && activityState?.tools && <ToolActivity activity={activityState} />}

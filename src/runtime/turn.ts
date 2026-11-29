@@ -73,6 +73,8 @@ export interface TurnOptions {
   maxCostPerRun?: number;
   /** Bound provider transport retries independently from tool/turn retries. */
   maxProviderRetries?: number;
+  /** Optional circuit breaker wired into the shared turn engine (for headless/ACP/library clients). */
+  circuitBreaker?: import('../circuit-breaker/index.js').CircuitBreaker;
   inheritScope?: boolean; runlog?: RunLog; toolOptions?: ExecuteToolOptions;
   approvals?: ApprovalStore;
   captureToolOutput?: boolean;
@@ -209,6 +211,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       (options.retainRuntimeState !== true || ![1, 2].includes(options.runtimeStateVersion)))
     throw new Error('Runtime state version requires capture and version 1 or 2.');
   const { signal, messages } = options;
+  options.circuitBreaker?.beginTurn();
   const toolRuntime = bindHostToolRuntime(options.toolRuntime, options.execution);
   if(guard?.requiresHostedTools&&!toolRuntime?.accounted)
     throw new ExecutionLimitError('authority','Task workspace execution requires the original accounted tool host.');
@@ -291,7 +294,9 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   let checkpointTail = Promise.resolve();
   const checkpoint = (status: RecoveryStatus): Promise<void> => {
     if (!options.onCheckpoint || checkpointFailed) return checkpointTail;
-    const copy = structuredClone(messages.current);
+    // Message entries in messages.current are append-only immutable objects; a shallow
+    // slice avoids O(N^2) structuredClone overhead across multi-tool turns.
+    const copy = messages.current.slice();
     const allowance = progress ? structuredClone(progress) : undefined;
     if (runtimeState) {
       runtimeState.continuations = continuations;

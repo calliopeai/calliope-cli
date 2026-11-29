@@ -87,31 +87,51 @@ async function build(state: BrainState, signal?: AbortSignal): Promise<Database>
       ['records', recordHash(state)],
       ['brain', state.header.id],
     ]);
+    const sourceRows: SqlValue[][] = [];
+    const sourceSearchRows: SqlValue[][] = [];
     for (const source of Object.values(state.sources)) {
       throwIfCancelled(signal);
-      db.run('INSERT INTO sources VALUES(?,?)', [source.id, canonicalJson(source)]);
-      db.run('INSERT INTO source_search VALUES(?,?,?)', [source.id, source.name, source.content]);
+      sourceRows.push([source.id, canonicalJson(source)]);
+      sourceSearchRows.push([source.id, source.name, source.content]);
     }
+    if (sourceRows.length) {
+      insert('INSERT INTO sources VALUES(?,?)', sourceRows);
+      insert('INSERT INTO source_search VALUES(?,?,?)', sourceSearchRows);
+    }
+
+    const entityRows: SqlValue[][] = [];
+    const entitySearchRows: SqlValue[][] = [];
+    const provenanceRows: SqlValue[][] = [];
     for (const entity of Object.values(state.entities)) {
       throwIfCancelled(signal);
-      db.run('INSERT INTO entities VALUES(?,?,?,?,?)', [
+      entityRows.push([
         entity.id,
         entity.kind,
         folded(entity.name),
         entity.state,
         canonicalJson(entity),
       ]);
-      db.run('INSERT INTO entity_search VALUES(?,?,?)', [
+      entitySearchRows.push([
         entity.id,
         entity.name,
         entity.summary + '\n' + canonicalJson(entity.attributes),
       ]);
-      for (const sourceId of new Set(entity.provenance.map((p) => p.sourceId)))
-        db.run('INSERT INTO provenance VALUES(?,?)', [entity.id, sourceId]);
+      for (const sourceId of new Set(entity.provenance.map((p) => p.sourceId))) {
+        provenanceRows.push([entity.id, sourceId]);
+      }
     }
+    if (entityRows.length) {
+      insert('INSERT INTO entities VALUES(?,?,?,?,?)', entityRows);
+      insert('INSERT INTO entity_search VALUES(?,?,?)', entitySearchRows);
+    }
+    if (provenanceRows.length) {
+      insert('INSERT INTO provenance VALUES(?,?)', provenanceRows);
+    }
+
+    const edgeRows: SqlValue[][] = [];
     for (const edge of Object.values(state.edges)) {
       throwIfCancelled(signal);
-      db.run('INSERT INTO edges VALUES(?,?,?,?,?,?)', [
+      edgeRows.push([
         edge.id,
         edge.from,
         edge.to,
@@ -119,6 +139,9 @@ async function build(state: BrainState, signal?: AbortSignal): Promise<Database>
         edge.state,
         canonicalJson(edge),
       ]);
+    }
+    if (edgeRows.length) {
+      insert('INSERT INTO edges VALUES(?,?,?,?,?,?)', edgeRows);
     }
     db.run('COMMIT');
     return db;
@@ -199,6 +222,7 @@ export class BrainIndex {
     private readonly db: Database,
     readonly state: BrainState,
     readonly cache: 'valid' | 'rebuilt',
+    private exportedBytes?: Uint8Array,
   ) {}
   static async open(
     state: BrainState,
@@ -231,7 +255,8 @@ export class BrainIndex {
       }
     }
     const db = await build(state, signal);
-    if (db.export().byteLength > BRAIN_LIMITS.indexBytes) {
+    const exported = db.export();
+    if (exported.byteLength > BRAIN_LIMITS.indexBytes) {
       db.close();
       throw new BrainError(
         'limit',
@@ -239,13 +264,14 @@ export class BrainIndex {
       );
     }
     db.run('PRAGMA query_only=ON');
-    return new BrainIndex(db, state, 'rebuilt');
+    return new BrainIndex(db, state, 'rebuilt', exported);
   }
   close(): void {
+    this.exportedBytes = undefined;
     this.db.close();
   }
   export(): Uint8Array {
-    return this.db.export();
+    return this.exportedBytes ?? this.db.export();
   }
   entity(selector: string): BrainEntity {
     if (this.state.entities[selector]) return this.state.entities[selector]!;

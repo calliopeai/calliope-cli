@@ -79,11 +79,10 @@ function InputRegionInner(props: InputRegionProps) {
     setInputVersion(v => v + 1);
   }, []);
 
-  // Typing: keep the ref canonical and bump the version so this region repaints.
-  // Slash-suggestion and history-index resets bail out when already current.
+  // Typing: keep the ref canonical without bumping inputVersion (ChatInput already
+  // repaints locally; bumping inputVersion is reserved for external updates).
   const handleInputChange = useCallback((newValue: string) => {
     inputRef.current = newValue;
-    setInputVersion(v => v + 1);
     if (!newValue || !newValue.startsWith('/')) {
       setSuggestions(prev => prev.length > 0 ? [] : prev);
     }

@@ -7,11 +7,13 @@ exports[`simplifyToolsForLocal > snapshot: configure (verbose description) 1`] =
   "parameters": {
     "properties": {
       "action": {
-        "description": "Action to perform: "get" reads a setting, "set" changes a setting, "list" shows…",
+        "description": "Action: "get", "set" (including routing.*), "list", "discover", or "panel"",
         "enum": [
           "get",
           "set",
           "list",
+          "discover",
+          "panel",
         ],
         "type": "string",
       },
@@ -24,8 +26,32 @@ exports[`simplifyToolsForLocal > snapshot: configure (verbose description) 1`] =
         ],
         "type": "string",
       },
+      "goal": {
+        "description": "Objective or topic for the multi-model agent panel (for panel action)",
+        "type": "string",
+      },
       "key": {
-        "description": "Config key name (for get/set actions)",
+        "description": "Config key name for get/set actions (supports defaultProvider, defaultModel, ro…",
+        "type": "string",
+      },
+      "mode": {
+        "description": "Panel execution mode (for panel action): review, plan, or work",
+        "enum": [
+          "review",
+          "plan",
+          "work",
+        ],
+        "type": "string",
+      },
+      "models": {
+        "description": "Requested model names or aliases for panel action",
+        "items": {
+          "type": "string",
+        },
+        "type": "array",
+      },
+      "query": {
+        "description": "Fuzzy model or provider search query for discover action",
         "type": "string",
       },
       "value": {

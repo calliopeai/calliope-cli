@@ -223,15 +223,19 @@ function StreamingIndicatorInner({ activity }: { activity?: ActivityState }) {
   const successColor = getInkColor('success');
   const accentColor = getInkColor('accent');
 
+  const activityRef = useRef(activity);
+  activityRef.current = activity;
+
   useEffect(() => {
     const timer = setInterval(() => {
       setFrame(f => f + 1);
-      if (activity) {
-        setElapsed(Math.floor((Date.now() - activity.startTime) / 1000));
+      const current = activityRef.current;
+      if (current) {
+        setElapsed(Math.floor((Date.now() - current.startTime) / 1000));
       }
     }, 150);
     return () => clearInterval(timer);
-  }, [activity]);
+  }, []);
 
   // Flowing stream visualization
   const streamChars = '─═─═─═─═─═─═─═─═─═─═';
