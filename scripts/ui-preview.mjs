@@ -36,6 +36,7 @@ const distWorkflow = path.join(repoRoot, 'dist', 'ui', 'regions', 'workflow-regi
 const distStatusBar = path.join(repoRoot, 'dist', 'ui', 'status-bar.js');
 const distComponents = path.join(repoRoot, 'dist', 'ui', 'components.js');
 const distToolActivity = path.join(repoRoot, 'dist', 'ui', 'regions', 'tool-activity.js');
+const distBootSplash = path.join(repoRoot, 'dist', 'ui', 'boot-splash.js');
 
 if (!fs.existsSync(distWorkflow)) {
   console.error('dist/ not built yet. Run `npm run build` first.');
@@ -46,6 +47,7 @@ const { WorkflowRegion } = await import(distWorkflow);
 const { StatusBar } = await import(distStatusBar);
 const { ThinkingDisplay, StreamingIndicator, ProcessingIndicator } = await import(distComponents);
 const { ToolActivity } = await import(distToolActivity);
+const { renderBootSplashFrame, renderBootFooter } = await import(distBootSplash);
 
 const args = process.argv.slice(2);
 const emitHtml = args.includes('--html');
@@ -63,7 +65,7 @@ function renderFrame(element) {
   return frame;
 }
 
-/** Minimal SGR ANSI-to-HTML converter for zero-dependency browser previews. */
+/** Minimal SGR ANSI-to-HTML converter (supports 16-color, 256-color, and 24-bit truecolor). */
 function ansiToHtml(input) {
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const fgMap = {
@@ -85,13 +87,32 @@ function ansiToHtml(input) {
       continue;
     }
     const codes = (m[1] || '0').split(';').map(Number);
-    for (const c of codes) {
+    for (let i = 0; i < codes.length; i++) {
+      const c = codes[i];
       if (c === 0) { fg = null; bold = false; dim = false; }
       else if (c === 1) bold = true;
       else if (c === 2) dim = true;
       else if (c === 22) { bold = false; dim = false; }
       else if (c === 39) fg = null;
-      else if (fgMap[c]) fg = fgMap[c];
+      else if (c === 38 && codes[i + 1] === 2 && i + 4 < codes.length) {
+        fg = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+        i += 4;
+      } else if (c === 38 && codes[i + 1] === 5 && i + 2 < codes.length) {
+        const n = codes[i + 2];
+        if (n >= 16 && n <= 231) {
+          const idx = n - 16;
+          const r = Math.floor(idx / 36) * 51;
+          const g = (Math.floor(idx / 6) % 6) * 51;
+          const b = (idx % 6) * 51;
+          fg = `rgb(${r},${g},${b})`;
+        } else if (n >= 232) {
+          const v = 8 + (n - 232) * 10;
+          fg = `rgb(${v},${v},${v})`;
+        }
+        i += 2;
+      } else if (fgMap[c]) {
+        fg = fgMap[c];
+      }
     }
     if (open) { out += '</span>'; open = false; }
     const styles = [];
@@ -122,7 +143,43 @@ const sampleWorkflow = {
   ],
 };
 
+function renderBootBlock(width, progress = 1) {
+  const splash = renderBootSplashFrame({ width, depth: 'truecolor' }, progress);
+  const footer = renderBootFooter({
+    version: '0.9.50',
+    provider: 'google',
+    model: 'gemini-4-neon',
+    branch: 'main',
+    width,
+    depth: 'truecolor',
+  });
+  return [...splash, '', ...footer].join('\n');
+}
+
+const bootWideFrames = Array.from({ length: 16 }, (_, i) =>
+  renderBootBlock(110, (i + 1) / 16)
+);
+
 const stories = [
+  {
+    id: 'boot-splash-wide',
+    title: 'On-Boot Living-ASCII Splash — Wide (110 cols, Emblem + Wordmark + Muse)',
+    width: 110,
+    frame: bootWideFrames[bootWideFrames.length - 1],
+    frames: bootWideFrames,
+  },
+  {
+    id: 'boot-splash-standard',
+    title: 'On-Boot Living-ASCII Splash — Standard (84 cols, Emblem + Wordmark)',
+    width: 84,
+    frame: renderBootBlock(84, 1),
+  },
+  {
+    id: 'boot-splash-narrow',
+    title: 'On-Boot Living-ASCII Splash — Narrow (64 cols, Compact Badge)',
+    width: 64,
+    frame: renderBootBlock(64, 1),
+  },
   {
     id: 'workflow-hud-agents',
     title: 'Orchestrator HUD — Active Subagents (agents mode)',
@@ -211,10 +268,20 @@ if (emitJson) {
   const outDir = path.join(repoRoot, 'tmp');
   fs.mkdirSync(outDir, { recursive: true });
   const outPath = path.join(outDir, 'ui-preview.html');
+  const animMap = {};
+  for (const s of stories) {
+    if (s.frames) animMap[s.id] = s.frames.map(f => ansiToHtml(f));
+  }
   const cards = stories.map(s => `
     <section class="card">
-      <header><h2>${s.title}</h2><span class="badge">${s.width} cols</span></header>
-      <pre class="term">${ansiToHtml(s.frame)}</pre>
+      <header>
+        <h2>${s.title}</h2>
+        <div class="actions">
+          ${s.frames ? `<button class="replay" data-story="${s.id}">Replay Boot Animation</button>` : ''}
+          <span class="badge">${s.width} cols</span>
+        </div>
+      </header>
+      <pre class="term" id="term-${s.id}">${ansiToHtml(s.frame)}</pre>
       <textarea class="notes" placeholder="Review notes for ${s.id}..."></textarea>
     </section>
   `).join('\n');
@@ -224,21 +291,42 @@ if (emitJson) {
   <meta charset="utf-8" />
   <title>Calliope CLI — TUI Preview Gallery</title>
   <style>
-    body { margin: 0; padding: 24px; background: #0b0f17; color: #e5e7eb; font-family: ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; padding: 24px; background: #05070c; color: #e6e8ee; font-family: ui-sans-serif, system-ui, sans-serif; }
     h1 { margin: 0 0 8px; font-size: 20px; }
-    p.sub { margin: 0 0 24px; color: #9ca3af; font-size: 13px; }
-    .card { background: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 16px; margin-bottom: 18px; }
-    .card header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .card h2 { margin: 0; font-size: 14px; font-weight: 600; color: #f3f4f6; }
-    .badge { font-size: 11px; color: #93c5fd; background: #1e3a8a44; padding: 2px 8px; border-radius: 999px; }
-    pre.term { margin: 0 0 10px; padding: 14px; background: #030712; border: 1px solid #1f2937; border-radius: 8px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.45; }
-    textarea.notes { width: 100%; box-sizing: border-box; min-height: 44px; background: #0b1220; color: #e5e7eb; border: 1px solid #374151; border-radius: 6px; padding: 8px; font-size: 12px; }
+    p.sub { margin: 0 0 24px; color: #7d8496; font-size: 13px; }
+    .card { background: #0c1018; border: 1px solid #1b2334; border-radius: 10px; padding: 16px; margin-bottom: 18px; }
+    .card header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 12px; }
+    .card h2 { margin: 0; font-size: 14px; font-weight: 600; color: #e6e8ee; }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    .replay { background: rgba(10, 240, 207, 0.12); color: #0af0cf; border: 1px solid rgba(10, 240, 207, 0.45); border-radius: 999px; padding: 3px 10px; font-size: 11px; cursor: pointer; font-family: inherit; }
+    .replay:hover { background: rgba(10, 240, 207, 0.24); }
+    .badge { font-size: 11px; color: #3abced; background: rgba(64, 134, 221, 0.18); padding: 2px 8px; border-radius: 999px; }
+    pre.term { margin: 0 0 10px; padding: 14px; background: #05070c; border: 1px solid #1b2334; border-radius: 8px; overflow-x: auto; font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.35; }
+    textarea.notes { width: 100%; box-sizing: border-box; min-height: 44px; background: #080b12; color: #e6e8ee; border: 1px solid #263047; border-radius: 6px; padding: 8px; font-size: 12px; }
   </style>
 </head>
 <body>
   <h1>Calliope CLI — TUI Preview Gallery</h1>
-  <p class="sub">Rendered from live Ink components (no API keys required). Add review notes below each frame.</p>
+  <p class="sub">Rendered from live Ink components &amp; living-ASCII boot splash (no API keys required). Add review notes below each frame.</p>
   ${cards}
+  <script>
+    const ANIMS = ${JSON.stringify(animMap)};
+    function play(id) {
+      const frames = ANIMS[id];
+      const el = document.getElementById('term-' + id);
+      if (!frames || !el) return;
+      let idx = 0;
+      const timer = setInterval(() => {
+        el.innerHTML = frames[idx++];
+        if (idx >= frames.length) clearInterval(timer);
+      }, 36);
+    }
+    document.querySelectorAll('button.replay').forEach(btn => {
+      btn.addEventListener('click', () => play(btn.dataset.story));
+    });
+    // Auto-play the boot splash once on page load
+    if (ANIMS['boot-splash-wide']) setTimeout(() => play('boot-splash-wide'), 200);
+  </script>
 </body>
 </html>`;
   fs.writeFileSync(outPath, html, 'utf-8');
