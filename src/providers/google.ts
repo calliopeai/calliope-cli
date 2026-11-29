@@ -9,6 +9,7 @@ import { interruptCompletedResponse, throwUnverifiedStreamFailure } from './resp
 import { StreamProtocolError } from '../errors.js';
 import { isCancellation, throwIfCancelled } from '../cancellation.js';
 import * as config from '../config.js';
+import { googleAdcSelected, DEFAULT_VERTEX_LOCATION } from '../auth/google.js';
 import type { Message, Tool, LLMResponse, ToolCall } from '../types.js';
 import { normalizeFinishReason, getTextContent, limitOutputTokens, debugLog, type StreamCallback, type AdapterLimits } from './types.js';
 
@@ -232,18 +233,33 @@ async function chatGoogleLegacy(
 }
 
 const googleClients = new WeakMap<typeof fetch, Map<string, GoogleGenAI>>();
-function getGoogleClient(apiKey: string, baseUrl: string | undefined, bounded: boolean, customFetch?: typeof fetch): GoogleGenAI {
+function getGoogleClient(
+  opts: { apiKey?: string; vertex?: { project: string; location: string }; baseUrl?: string; bounded: boolean; customFetch?: typeof fetch },
+): GoogleGenAI {
+  const { apiKey, vertex, baseUrl, bounded, customFetch } = opts;
+  const httpOptions = {
+    ...(vertex ? {} : { apiVersion: 'v1beta' }),
+    ...(customFetch ? { fetch: customFetch } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(bounded ? { retryOptions: { attempts: 1 } } : {}),
+  };
   if (customFetch) {
-    return new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta', fetch: customFetch, ...(baseUrl ? { baseUrl } : {}), ...(bounded ? { retryOptions: { attempts: 1 } } : {}) } });
+    return vertex
+      ? new GoogleGenAI({ vertexai: true, project: vertex.project, location: vertex.location, httpOptions })
+      : new GoogleGenAI({ apiKey, httpOptions });
   }
   const fetchRef = globalThis.fetch;
   let byKey = googleClients.get(fetchRef);
   if (!byKey) { byKey = new Map(); googleClients.set(fetchRef, byKey); }
-  const key = `${apiKey}\0${baseUrl ?? ''}\0${bounded ? '1' : '0'}`;
+  const key = vertex
+    ? `vertex\0${vertex.project}\0${vertex.location}\0${baseUrl ?? ''}\0${bounded ? '1' : '0'}`
+    : `key\0${apiKey ?? ''}\0${baseUrl ?? ''}\0${bounded ? '1' : '0'}`;
   let client = byKey.get(key);
   if (!client) {
     if (byKey.size >= 8) byKey.clear();
-    client = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: 'v1beta', ...(baseUrl ? { baseUrl } : {}), ...(bounded ? { retryOptions: { attempts: 1 } } : {}) } });
+    client = vertex
+      ? new GoogleGenAI({ vertexai: true, project: vertex.project, location: vertex.location, httpOptions })
+      : new GoogleGenAI({ apiKey, httpOptions });
     byKey.set(key, client);
   }
   return client;
@@ -265,14 +281,22 @@ async function chatGoogleGenAI(
   signal?: AbortSignal,
   limits?: AdapterLimits,
 ): Promise<LLMResponse> {
-  const apiKey = config.getApiKey('google');
-  if (!apiKey) throw new Error('Google API key not configured');
+  const useVertexAdc = googleAdcSelected();
+  const googleCred = useVertexAdc ? config.getProviderCred('google') : undefined;
+  const apiKey = useVertexAdc ? undefined : config.getApiKey('google');
+  if (!useVertexAdc && !apiKey) throw new Error('Google API key not configured');
   if (messages.length === 0) throw new Error('No messages provided');
 
   const baseUrl = config.getBaseUrl('google')?.replace(/\/v1beta\/?$/, '');
   // SDK 3 defaults to v1; discovery and the qualified endpoint contract use v1beta.
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
-  const ai = getGoogleClient(apiKey, baseUrl, !!limits?.bounded, framing?.fetch);
+  const ai = getGoogleClient({
+    apiKey,
+    ...(useVertexAdc && googleCred?.project ? { vertex: { project: googleCred.project, location: googleCred.region || DEFAULT_VERTEX_LOCATION } } : {}),
+    baseUrl,
+    bounded: !!limits?.bounded,
+    customFetch: framing?.fetch,
+  });
   const systemInstruction = messages.filter(m => m.role === 'system').map(m => getTextContent(m.content)).join('\n\n');
   const toolCallNameById = new Map<string, string>();
   for (const msg of messages) {

@@ -1,7 +1,9 @@
 import * as config from '../config.js';
 import { ChatGPTStore, login, logout, ChatGPTAuthError, runFallbackCommand } from './chatgpt/index.js';
+import { runGoogleAuthCommand } from './google.js';
 export async function runAuthCommand(args: string[], signal?: AbortSignal): Promise<void> {
-  if (args[0] !== 'chatgpt') throw new ChatGPTAuthError('Usage: calliope auth chatgpt login [client-id] | status | use <client-id> | logout | api-key | fallback');
+  if (args[0] === 'google') return runGoogleAuthCommand(args.slice(1), signal);
+  if (args[0] !== 'chatgpt') throw new ChatGPTAuthError('Usage: calliope auth <chatgpt|google> ...');
   const store = new ChatGPTStore();
   const [, action, id] = args;
   if (action === 'fallback') return runFallbackCommand(args.slice(2), signal);

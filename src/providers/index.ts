@@ -1,5 +1,6 @@
 import { assertResponseToolIdentities } from './stream-validation.js';
 import { chatGPTSelected, chatChatGPT, assertChatGPTLimits } from './chatgpt.js';
+import { googleAdcSelected } from '../auth/google.js';
 /**
  * Provider Module - Entry Point
  *
@@ -28,7 +29,7 @@ export function getAvailableProviders(): LLMProvider[] {
   const providers: LLMProvider[] = [];
 
   if (config.getApiKey('anthropic')) providers.push('anthropic');
-  if (config.getApiKey('google')) providers.push('google');
+  if (config.getApiKey('google') || googleAdcSelected()) providers.push('google');
   if (chatGPTSelected() || config.getApiKey('openai')) providers.push('openai');
   if (config.getApiKey('openrouter')) providers.push('openrouter');
   if (config.getApiKey('together')) providers.push('together');
