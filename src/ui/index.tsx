@@ -16,6 +16,7 @@ import { resolvePreferences, type ModelPreference } from '../preferences/index.j
 import { getVersion } from '../version-check.js';
 import { getCurrentSkin, paletteColorize } from '../hud/api.js';
 import { renderColoredBanner, renderSplashAnimation, renderTransition, colorFg } from '../terminal-image.js';
+import { playBootSplash } from './boot-splash.js';
 import { fleetPostOffline } from '../fleet.js';
 
 import { HUDFrame } from './frame.js';
@@ -106,11 +107,16 @@ export async function printBanner(initial?: ModelPreference): Promise<void> {
 
   if (skin.banner.style === 'none') {
     // No banner
-  } else if (skin.splash?.coloredArt && skin.splash.coloredArt.length > 0) {
-    // Rich colored banner from splash config
+    console.log(`${dim}  v${getVersion()} | ${provider}:${model}${providerNote}${reset}`);
+    console.log(`${dim}  /help for commands | ESC to exit${reset}`);
+    console.log();
+    return;
+  }
+
+  if (skin.splash?.coloredArt && skin.splash.coloredArt.length > 0) {
+    // Rich colored banner from custom splash config
     console.log();
     if (skin.splash.entryAnimation && skin.splash.entryAnimation !== 'none') {
-      // Animated splash
       const coloredLines = skin.splash.coloredArt.map(l => colorFg(l.text, l.color));
       await renderSplashAnimation(
         coloredLines,
@@ -118,7 +124,6 @@ export async function printBanner(initial?: ModelPreference): Promise<void> {
         skin.splash.animationSpeed ?? 50,
       );
     } else {
-      // Static colored banner
       const banner = renderColoredBanner(
         skin.splash.coloredArt,
         skin.banner.tagline,
@@ -130,23 +135,40 @@ export async function printBanner(initial?: ModelPreference): Promise<void> {
       console.log(`${dim}        ${skin.banner.tagline}${reset}`);
       console.log();
     }
-  } else {
-    // Standard banner (existing behavior)
+    console.log(`${dim}  v${getVersion()} | ${provider}:${model}${providerNote}${reset}`);
+    console.log(`${dim}  /help for commands | ESC to exit${reset}`);
     console.log();
-    for (const line of skin.banner.art) {
-      if (line.includes('\x1b[')) {
-        console.log(line);
-      } else {
-        console.log(paletteColorize(line, 'primary'));
-      }
-    }
-    console.log();
-    if (skin.banner.tagline) {
-      console.log(`${dim}        ${skin.banner.tagline}${reset}`);
-      console.log();
-    }
+    return;
   }
 
+  if (skin.name === 'clean') {
+    await playBootSplash(
+      { width: process.stdout.columns || 80 },
+      {
+        version: getVersion(),
+        provider,
+        model,
+        providerNote,
+        width: process.stdout.columns || 80,
+      },
+    );
+    return;
+  }
+
+  // Standard banner for other skins
+  console.log();
+  for (const line of skin.banner.art) {
+    if (line.includes('\x1b[')) {
+      console.log(line);
+    } else {
+      console.log(paletteColorize(line, 'primary'));
+    }
+  }
+  console.log();
+  if (skin.banner.tagline) {
+    console.log(`${dim}        ${skin.banner.tagline}${reset}`);
+    console.log();
+  }
   console.log(`${dim}  v${getVersion()} | ${provider}:${model}${providerNote}${reset}`);
   console.log(`${dim}  /help for commands | ESC to exit${reset}`);
   console.log();
