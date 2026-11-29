@@ -18,12 +18,12 @@ describe('boot-splash', () => {
     expect(brandGradientHex(1)).toBe(BRAND_COLORS.teal);
   });
 
-  it('renders wide layout with Emblem, CALLIOPE wordmark, and Muse tablet', () => {
+  it('renders wide layout with Emblem, CALLIOPE wordmark, and Braille Muse', () => {
     const lines = renderBootSplashFrame({ width: 110, depth: 'truecolor' }, 1);
     expect(lines).toHaveLength(6);
     const plain = lines.map(stripAnsi).join('\n');
     expect(plain).toContain('██');
-    expect(plain).toContain('◈◈');
+    expect(plain).toContain('⠷⢵⣕');
     expect(lines.join('\n')).toContain('\x1b[38;2;');
   });
 
@@ -32,7 +32,7 @@ describe('boot-splash', () => {
     expect(lines).toHaveLength(6);
     const plain = lines.map(stripAnsi).join('\n');
     expect(plain).toContain('██');
-    expect(plain).not.toContain('◈◈');
+    expect(plain).not.toContain('⠷⢵⣕');
   });
 
   it('renders compact 2-line badge on narrow terminals (< 78 cols)', () => {

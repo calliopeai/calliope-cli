@@ -60,24 +60,16 @@ const WORDMARK_ART = [
   ' ╚═════╝╚═╝  ╚═╝╚══════╝╚══════╝╚═╝ ╚═════╝ ╚═╝     ╚══════╝',
 ];
 
-// 6-row stippled Muse bust & glowing teal tablet (shown on wide terminals >= 96 cols)
-// Zone map: M = muse sculpture, T = glowing teal tablet, B = tablet border
+// 6-row high-resolution Unicode Braille rendering of the Calliope Muse & Tablet
+// (rasterized directly from the Calliope Muse sculpture; 2x4 subpixels per cell).
+// Empty braille cells (U+2800) are rendered as spaces for crisp alignment.
 const MUSE_ART = [
-  '    .:++*+:.      ',
-  '   :+*####*+:     ',
-  '    :*+##+*:  ╭──╮',
-  '   .:+####+:. │◈◈│',
-  '  :+*##++##*+:│══│',
-  '  ·:+##  ##+:·╰──╯',
-];
-
-const MUSE_ZONES = [
-  '    MMMMMMMM      ',
-  '   MMMMMMMMMM     ',
-  '    MMMMMMMM  BBBB',
-  '   MMMMMMMMMM BTTB',
-  '  MMMMMMMMMMMMBTTB',
-  '  MMMMMMMMMMMMBBBB',
+  '      ⠷⢵⣕⣅⢊⢐⠆   ',
+  '      ⠈⠙⠏⡮⣗⣆⣀   ',
+  '     ⣠⢲⡼⣲⣿⣾⢟⣏⣳⣕⠄',
+  '⠐⢖⣄⢀⣰⡯⣾⡯⣯⣷⢿⢝⣼⢞⡮⠊',
+  ' ⢴⢑⢧⣻⢼⣕⣏⡗⡏⡎⣞⢯⡯⠍⡆',
+  '  ⠈⠊⢊⢌⢢⢣⢫⡛⡛⠟⠯⡫⠪⠃',
 ];
 
 const SHADOW_CHARS = new Set(['╗', '╔', '═', '║', '╚', '╝']);
@@ -207,23 +199,27 @@ function buildStandardGrid(includeMuse: boolean): CompositeCell[][] {
       }
     }
 
-    // 3) Optional stippled Muse & glowing tablet on wide terminals
+    // 3) Optional high-res Braille Muse & glowing teal tablet on wide terminals
     if (includeMuse) {
       row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' }, { ch: ' ', hex: '' });
       const museLine = MUSE_ART[r] ?? '';
-      const museZone = MUSE_ZONES[r] ?? '';
+      const museCols = Math.max(1, museLine.length - 1);
+      const v = r / Math.max(1, rows - 1);
       for (let c = 0; c < museLine.length; c++) {
         const ch = museLine[c]!;
-        const z = museZone[c] ?? ' ';
-        if (ch === ' ') {
+        if (ch === ' ' || ch === '\u2800') {
           row.push({ ch: ' ', hex: '' });
-        } else if (z === 'T') {
-          row.push({ ch, hex: BRAND_COLORS.teal, bold: true });
-        } else if (z === 'B') {
-          row.push({ ch, hex: BRAND_COLORS.accent });
+          continue;
+        }
+        const u = c / museCols;
+        // Glowing teal tablet hotspot (lower-left of sculpture, matching calliope-intro.html)
+        const hd = Math.hypot(u - 0.16, v - 0.72);
+        if (hd < 0.28) {
+          row.push({ ch, hex: BRAND_COLORS.teal, bold: hd < 0.18 });
         } else {
-          const t = (c / Math.max(1, museLine.length - 1)) * 0.65;
-          row.push({ ch, hex: brandGradientHex(t), dim: ch === '.' || ch === '·' || ch === ':' });
+          // Classical blue -> cyan -> soft highlight across the sculpture
+          const t = Math.min(1, (1 - u) * 0.65 + (1 - v) * 0.25);
+          row.push({ ch, hex: brandGradientHex(t) });
         }
       }
     }
