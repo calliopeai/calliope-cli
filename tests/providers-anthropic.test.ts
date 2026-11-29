@@ -126,7 +126,9 @@ describe('chatAnthropic', () => {
       await chatAnthropic(messages, [], 'claude-sonnet-4-20250514');
 
       expect(lastCreateParams).not.toBeNull();
-      expect(lastCreateParams!.system).toBe('You are a helpful assistant.');
+      expect(lastCreateParams!.system).toEqual([
+        { type: 'text', text: 'You are a helpful assistant.', cache_control: { type: 'ephemeral' } },
+      ]);
       // System message should not be in the messages array
       const msgs = lastCreateParams!.messages as Array<Record<string, unknown>>;
       expect(msgs).toHaveLength(1);
@@ -282,7 +284,7 @@ describe('chatAnthropic', () => {
 
       await chatAnthropic(messages, [], 'claude-sonnet-4-20250514');
 
-      expect(lastCreateParams!.system).toBe('');
+      expect(lastCreateParams!.system).toBeUndefined();
     });
   });
 
@@ -303,6 +305,7 @@ describe('chatAnthropic', () => {
         name: 'read_file',
         description: 'Read a file from disk',
         input_schema: tools[0].parameters,
+        cache_control: { type: 'ephemeral' },
       });
     });
 
@@ -716,7 +719,9 @@ describe('chatAnthropic', () => {
       const result = await chatAnthropic(messages, makeTools(), 'claude-sonnet-4-20250514');
 
       // Verify system message extraction
-      expect(lastCreateParams!.system).toBe('You are a file assistant.');
+      expect(lastCreateParams!.system).toEqual([
+        { type: 'text', text: 'You are a file assistant.', cache_control: { type: 'ephemeral' } },
+      ]);
 
       // Verify messages (3 non-system messages)
       const msgs = lastCreateParams!.messages as Array<Record<string, unknown>>;

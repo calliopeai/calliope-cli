@@ -143,15 +143,8 @@ export function getSmartCommandSuggestions(ctx: CommandSuggestionContext): strin
   const suggestions: string[] = [];
   const inputLower = input.toLowerCase();
 
-  // All available commands for matching (survivors only)
-  const allCommands = [
-    '/help', '/status', '/clear', '/exit',
-    '/model', '/provider', '/mode',
-    '/undo', '/export', '/import', '/branch', '/checkout', '/diff', '/replay', '/resume', '/new', '/sessions', '/compact',
-    '/scope', '/memory', '/trust', '/restore',
-    '/mcp', '/skills',
-    '/config', '/setup', '/cost', '/loop', '/debug',
-  ];
+  // Derive top-level commands from BASE_SLASH_COMMANDS (single source of truth, avoiding drift)
+  const allCommands = [...new Set(BASE_SLASH_COMMANDS.map(c => c.split(' ')[0]!))];
 
   // Context-aware prioritization
   const prioritized: string[] = [];

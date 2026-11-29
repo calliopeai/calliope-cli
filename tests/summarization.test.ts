@@ -112,7 +112,7 @@ describe('estimateTotalTokens', () => {
     expect(estimateTotalTokens(messages)).toBe(44);
   });
 
-  it('should skip non-text blocks in block content', () => {
+  it('should account for image blocks and toolCalls in block content', () => {
     const messages: LLMMessage[] = [
       {
         role: 'user',
@@ -122,8 +122,17 @@ describe('estimateTotalTokens', () => {
         ],
       },
     ];
-    // Only text block counted: ceil(5/3) + 40 = 42
-    expect(estimateTotalTokens(messages)).toBe(42);
+    // Text (ceil(5/3) = 2) + image (1000) + message overhead (40) = 1042
+    expect(estimateTotalTokens(messages)).toBe(1042);
+
+    const withTools: LLMMessage[] = [
+      {
+        role: 'assistant',
+        content: '',
+        toolCalls: [{ id: 'tc1', name: 'write_file', arguments: { path: 'a.ts', content: 'x'.repeat(300) } }],
+      },
+    ];
+    expect(estimateTotalTokens(withTools)).toBeGreaterThan(140);
   });
 
   it('should sum tokens across multiple messages', () => {

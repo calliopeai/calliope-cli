@@ -207,9 +207,9 @@ const config = new Conf<CalliopeConfig>({
 // value — preserved here byte-for-byte. `model` has no environment fallback.
 // ---------------------------------------------------------------------------
 
-const PROVIDER_ENV: Record<string, { apiKey?: string; baseUrl?: string; region?: string[]; profile?: string }> = {
+const PROVIDER_ENV: Record<string, { apiKey?: string | string[]; baseUrl?: string; region?: string[]; profile?: string }> = {
   anthropic: { apiKey: 'ANTHROPIC_API_KEY', baseUrl: 'ANTHROPIC_BASE_URL' },
-  google: { apiKey: 'GOOGLE_API_KEY', baseUrl: 'GOOGLE_GEMINI_BASE_URL' },
+  google: { apiKey: ['GOOGLE_API_KEY', 'GEMINI_API_KEY'], baseUrl: 'GOOGLE_GEMINI_BASE_URL' },
   openai: { apiKey: 'OPENAI_API_KEY', baseUrl: 'OPENAI_BASE_URL' },
   together: { apiKey: 'TOGETHER_API_KEY' },
   openrouter: { apiKey: 'OPENROUTER_API_KEY' },
@@ -305,7 +305,7 @@ export function setProviderCred(provider: string, patch: ProviderCred): void {
  */
 export function getProviderEnvVars(provider: string): { apiKey?: string; baseUrl?: string } {
   const env = PROVIDER_ENV[provider] ?? {};
-  return { apiKey: env.apiKey, baseUrl: env.baseUrl };
+  return { apiKey: Array.isArray(env.apiKey) ? env.apiKey[0] : env.apiKey, baseUrl: env.baseUrl };
 }
 
 /**

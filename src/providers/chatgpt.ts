@@ -15,8 +15,19 @@ export function assertChatGPTLimits(limits?: AdapterLimits): void {
   if (limits?.bounded || limits?.maxOutputTokens !== undefined || budget?.maxCostPerRun !== undefined || budget?.maxCostPerProject !== undefined)
     throw new ExecutionLimitError('authority', 'ChatGPT plan access cannot enforce API dollar budgets or output-token caps. Explicitly select API-key access for bounded runs.');
 }
+const CHATGPT_MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedChatGPTModels: { key: string; fetchRef: typeof fetch; models: ModelInfo[]; expiresAt: number } | undefined;
+
+export function clearChatGPTModelsCache(): void {
+  cachedChatGPTModels = undefined;
+}
+
 export async function chatGPTModels(signal?: AbortSignal): Promise<ModelInfo[]> {
   const credential = await accessToken(undefined, signal);
+  const cacheKey = `${credential.clientId}\0${credential.token}`;
+  if (cachedChatGPTModels && cachedChatGPTModels.key === cacheKey && cachedChatGPTModels.fetchRef === globalThis.fetch && cachedChatGPTModels.expiresAt > Date.now()) {
+    return cachedChatGPTModels.models;
+  }
   const response = await fetch(`${RESOURCE}/models`, { redirect: 'error', headers: { Authorization: `Bearer ${credential.token}` }, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000) });
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { error?: { code?: string } };
@@ -27,7 +38,9 @@ export async function chatGPTModels(signal?: AbortSignal): Promise<ModelInfo[]> 
   const body = await response.json() as { models?: { slug: string; display_name: string; visibility: string }[] };
   if (!Array.isArray(body.models)) throw new ChatGPTAuthError('Invalid ChatGPT model catalog.');
   if (chatGPTAccountKey() !== credential.clientId) throw new ChatGPTAuthError('ChatGPT account changed during model discovery.');
-  return body.models.filter(m => m.visibility === 'list' && typeof m.slug === 'string' && !!m.slug && typeof m.display_name === 'string').map(m => ({ id: m.slug, name: m.display_name, description: 'ChatGPT plan usage', evidence: { source: 'live', at: new Date().toISOString() } }));
+  const models = body.models.filter(m => m.visibility === 'list' && typeof m.slug === 'string' && !!m.slug && typeof m.display_name === 'string').map(m => ({ id: m.slug, name: m.display_name, description: 'ChatGPT plan usage', evidence: { source: 'live' as const, at: new Date().toISOString() } }));
+  cachedChatGPTModels = { key: cacheKey, fetchRef: globalThis.fetch, models, expiresAt: Date.now() + CHATGPT_MODELS_CACHE_TTL_MS };
+  return models;
 }
 export function chatGPTInput(messages: Message[], account?: string, model?: string): OpenAI.Responses.ResponseInput {
   const input: OpenAI.Responses.ResponseInput = [];

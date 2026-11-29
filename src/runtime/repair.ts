@@ -15,6 +15,8 @@ export async function repairToolCalls(options: {
 }): Promise<LLMResponse> {
   const { response, tools, repairedIds, signal } = options;
   if (!response.toolCalls?.length || !isLocalBackend(options.provider)) return response;
+  let currentToolCalls = response.toolCalls;
+  let mutated = false;
   for (const call of response.toolCalls) {
     if (repairedIds.has(call.id)) continue;
     const fault = detectMalformedToolCall(call, tools);
@@ -28,8 +30,8 @@ export async function repairToolCalls(options: {
     } catch { throwIfCancelled(signal); }
     const messages: Message[] = [
       ...options.messages,
-      { role: 'assistant', content: response.content, toolCalls: response.toolCalls },
-      ...response.toolCalls.map(tool => ({ role: 'tool' as const, toolCallId: tool.id, content: '[Not executed: correcting a malformed tool call.]' })),
+      { role: 'assistant', content: response.content, toolCalls: currentToolCalls },
+      ...currentToolCalls.map(tool => ({ role: 'tool' as const, toolCallId: tool.id, content: '[Not executed: correcting a malformed tool call.]' })),
       { role: 'user', content: buildRepairMessage(call, { reason: fault.reason }) },
     ];
     let repaired: LLMResponse;
@@ -42,12 +44,15 @@ export async function repairToolCalls(options: {
       // The runtime's budget signal must stop the turn, not become a repair failure.
       if (error instanceof Error && error.name === 'RuntimeBudgetExceeded') throw error;
       await hostCallback('onRepair', () => options.onRepair?.({ call, reason: fault.reason, status: 'error' }));
-      return response;
+      continue;
     }
     const corrected = extractRepairedToolCall(repaired.content, repaired.toolCalls, call.id);
     const bad = corrected ? detectMalformedToolCall(corrected, tools) : fault;
     await hostCallback('onRepair', () => options.onRepair?.({ call, reason: bad?.reason || fault.reason, status: corrected && !bad ? 'ok' : 'error', corrected: corrected ?? undefined }));
-    return corrected ? { ...response, toolCalls: response.toolCalls.map(tool => tool.id === call.id ? corrected : tool) } : response;
+    if (corrected) {
+      currentToolCalls = currentToolCalls.map(tool => tool.id === call.id ? corrected : tool);
+      mutated = true;
+    }
   }
-  return response;
+  return mutated ? { ...response, toolCalls: currentToolCalls } : response;
 }

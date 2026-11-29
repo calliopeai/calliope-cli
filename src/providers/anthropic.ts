@@ -126,20 +126,60 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     };
   });
 
-  // Convert tools to Anthropic format
-  const anthropicTools = tools.map(t => ({
+  // Convert tools to Anthropic format with prompt-cache breakpoint on last tool
+  const anthropicTools: Anthropic.Tool[] = tools.map((t, idx) => ({
     name: t.name,
     description: t.description,
-    input_schema: t.parameters,
+    input_schema: t.parameters as Anthropic.Tool.InputSchema,
+    ...(idx === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
   }));
+
+  // Rolling prompt-cache breakpoint on the last user/tool message in multi-turn conversations
+  if (anthropicMessages.length >= 2) {
+    for (let i = anthropicMessages.length - 1; i >= 0; i--) {
+      const msg = anthropicMessages[i]!;
+      if (msg.role !== 'user') continue;
+      if (typeof msg.content === 'string') {
+        msg.content = [{ type: 'text', text: msg.content, cache_control: { type: 'ephemeral' } }];
+      } else if (Array.isArray(msg.content) && msg.content.length > 0) {
+        const last = msg.content[msg.content.length - 1]!;
+        if (last && typeof last === 'object') {
+          (last as { cache_control?: { type: 'ephemeral' } }).cache_control = { type: 'ephemeral' };
+        }
+      }
+      break;
+    }
+  }
 
   // Calculate dynamic max_tokens based on available context space
   const dynamicMaxTokens = calculateMaxTokens('anthropic', model, messages, tools, limits?.maxOutputTokens, streaming);
   debugLog(`Anthropic request: model=${model}, max_tokens=${dynamicMaxTokens}`);
 
-  return {model,max_tokens:dynamicMaxTokens,system:systemInstruction,messages:anthropicMessages,
+  const cachedSystem: Anthropic.TextBlockParam[] | undefined = systemInstruction
+    ? [{ type: 'text', text: systemInstruction, cache_control: { type: 'ephemeral' } }]
+    : undefined;
+
+  return {model,max_tokens:dynamicMaxTokens,...(cachedSystem ? {system:cachedSystem} : {}),messages:anthropicMessages,
     tools:anthropicTools.length?anthropicTools:undefined,...(thinking?{thinking}:{}),
     ...(limits?.reasoningEffort !== undefined ? {output_config:{effort:limits.reasoningEffort}} : {})};
+}
+const anthropicClients = new WeakMap<typeof fetch, Map<string, Anthropic>>();
+function getAnthropicClient(apiKey: string, baseURL: string | undefined, opts: { maxRetries?: number; timeout?: number; fetch?: typeof fetch } = {}): Anthropic {
+  if (opts.fetch) return new Anthropic({ apiKey, baseURL, ...opts });
+  const fetchRef = globalThis.fetch;
+  let byKey = anthropicClients.get(fetchRef);
+  if (!byKey) {
+    byKey = new Map();
+    anthropicClients.set(fetchRef, byKey);
+  }
+  const key = `${apiKey}\0${baseURL ?? ''}\0${opts.maxRetries ?? ''}\0${opts.timeout ?? ''}`;
+  let client = byKey.get(key);
+  if (!client) {
+    if (byKey.size >= 8) byKey.clear();
+    client = new Anthropic({ apiKey, baseURL, ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}), ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}) });
+    byKey.set(key, client);
+  }
+  return client;
 }
 function requestHash(request:Anthropic.MessageCreateParamsNonStreaming,streaming:boolean):string {
   return createHash('sha256').update(JSON.stringify({request,streaming})).digest('hex');
@@ -150,7 +190,7 @@ export async function countAnthropicInput(messages:Message[],tools:Tool[],model:
   const apiKey=config.getApiKey('anthropic');if(!apiKey)throw new Error('Anthropic API key not configured');
   const request=prepareAnthropicRequest(messages,tools,model,streaming,limits);
   const hash=requestHash(request,streaming),{max_tokens:_,...input}=request;
-  const client=new Anthropic({apiKey,baseURL:config.getBaseUrl('anthropic')?.replace(/\/v1\/?$/,''),maxRetries:0,timeout:15000});
+  const client=getAnthropicClient(apiKey,config.getBaseUrl('anthropic')?.replace(/\/v1\/?$/,''),{maxRetries:0,timeout:15000});
   const result=await client.messages.countTokens(input,{signal});
   throwIfCancelled(signal);
   return validateInputCount({version:1,method:'anthropic-count-tokens',requestHash:hash,inputTokens:result.input_tokens,at:Date.now()});
@@ -171,7 +211,10 @@ export async function chatAnthropic(
   if (!apiKey) throw new Error('Anthropic API key not configured');
 
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
-  const client = new Anthropic({ apiKey, ...(framing ? { fetch: framing.fetch } : {}), baseURL: config.getBaseUrl('anthropic')?.replace(/\/v1\/?$/, ''), ...(limits?.bounded ? { maxRetries: 0 } : {}) });
+  const client = getAnthropicClient(apiKey, config.getBaseUrl('anthropic')?.replace(/\/v1\/?$/, ''), {
+    ...(framing ? { fetch: framing.fetch } : {}),
+    ...(limits?.bounded ? { maxRetries: 0 } : {}),
+  });
 
   const request=prepareAnthropicRequest(messages,tools,model,!!onToken,limits);
   if(limits?.inputCount){

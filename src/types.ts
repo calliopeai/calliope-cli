@@ -88,6 +88,8 @@ export interface LLMResponse {
   usage?: {
     inputTokens: number;
     outputTokens: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
   };
   // Non-fatal notices the caller must surface, never swallow (#217). Example:
   // Ollama substituting a fallback model when the requested one isn't pulled.
@@ -181,6 +183,10 @@ When users ask you to do tasks:
 3. Explain what you're doing clearly
 
 Do NOT create documentation files, summaries, or README files unless explicitly asked. Focus on the task.
+
+Self-configuration & multi-model panels:
+- Use configure(action: "discover", query) to find live models across configured providers by fuzzy name (never guess model IDs).
+- Use configure(action: "panel", models, goal, mode) when the user asks to run a panel or multi-model team (e.g. two named models); it resolves live models and stages a reviewable orchestration plan.
 
 Be concise but thorough. Show your work.`;
 

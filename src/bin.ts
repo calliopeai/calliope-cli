@@ -8,7 +8,6 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { runSetup } from './setup.js';
 import * as config from './config.js';
 import { getVersion, checkForUpdates, getLatestVersion, performUpgrade } from './version-check.js';
 import * as os from 'os';
@@ -132,6 +131,12 @@ export async function shutdown(exitCode = 0): Promise<void> {
     stopPreventSleep();
   } catch {
     // Best-effort cleanup — never let a teardown error block exit.
+  }
+  try {
+    const { stopAllStdioServers } = await import('./mcp.js');
+    stopAllStdioServers();
+  } catch {
+    // Best-effort MCP stdio teardown.
   }
   process.exit(exitCode);
 }
@@ -341,6 +346,7 @@ async function main(): Promise<void> {
 
   // Handle --setup (force reconfigure)
   if (args.includes('--setup')) {
+    const { runSetup } = await import('./setup.js');
     await runSetup(true);
     return startCLI({ skipPermissions });
   }
@@ -377,6 +383,7 @@ async function main(): Promise<void> {
     // Check if we have any API keys from environment
     const hasEnvKeys = process.env.ANTHROPIC_API_KEY ||
                        process.env.GOOGLE_API_KEY ||
+                       process.env.GEMINI_API_KEY ||
                        process.env.OPENAI_API_KEY ||
                        process.env.OPENROUTER_API_KEY ||
                        process.env.TOGETHER_API_KEY ||
@@ -397,6 +404,7 @@ async function main(): Promise<void> {
       config.markSetupComplete();
     } else {
       // Run interactive setup
+      const { runSetup } = await import('./setup.js');
       const success = await runSetup();
       if (!success) {
         console.error('Setup cancelled.');

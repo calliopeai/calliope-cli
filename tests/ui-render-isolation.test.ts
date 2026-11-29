@@ -141,8 +141,8 @@ describe('TerminalChat render isolation (#184)', () => {
     expect(transcriptAfter).toBe(transcriptBefore);
     expect(statusAfter).toBe(statusBefore);
 
-    // The input region re-rendered on each keystroke.
-    expect(inputAfter).toBeGreaterThan(inputBefore);
+    // ChatInput handles normal typing locally without re-rendering InputRegion.
+    expect(inputAfter).toBe(inputBefore);
 
     unmount();
   });

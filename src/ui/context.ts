@@ -115,14 +115,19 @@ ${danger}   Responses WILL be truncated. Take action NOW:\x1b[0m
       return;
   }
 
-  console.log(message + '\n');
-
-  // Also add to UI messages if callback provided (for critical+)
-  if (addMessage && (level === 'critical' || level === 'emergency')) {
+  // Route through Ink's transcript when addMessage is available so warnings never
+  // corrupt the active TUI frame; fall back to console.log only outside Ink.
+  if (addMessage) {
     const uiMessage = level === 'emergency'
-      ? `🚨 EMERGENCY: Context at ${Math.round(percentage)}% - responses will be truncated! Use /compact NOW`
-      : `🔴 Context at ${Math.round(percentage)}% - consider /compact`;
+      ? `🚨 EMERGENCY: Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - responses will be truncated! Use /compact NOW`
+      : level === 'critical'
+      ? `🔴 CRITICAL: Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - consider /compact`
+      : level === 'warning'
+      ? `⚠️ Context at ${Math.round(percentage)}% (${used}K/${limitK}K) - consider /compact`
+      : `💡 Context at ${Math.round(percentage)}% (${used}K/${limitK}K)`;
     addMessage('system', uiMessage);
+  } else {
+    console.log(message + '\n');
   }
 }
 

@@ -18,13 +18,8 @@ export {deepSeekReasoning,toDeepSeekMessages,MAX_DEEPSEEK_REASONING_BYTES} from 
 import { cancellable, throwIfCancelled } from '../cancellation.js';
 import { HealthStore, providerTarget, summarizeHealth, healthFailure, healthOutcome, type HealthProvider } from '../health/index.js';
 import { isLocalBackend, simplifyToolsForLocal } from '../local-model.js';
-import { chatAnthropic, countAnthropicInput, assertAnthropicEffort } from './anthropic.js';
-import { chatGoogle } from './google.js';
 import { chatOpenAI, requiresResponsesAPI, assertOpenAIEffort } from './openai.js';
-import { chatOpenAICompatible } from './compat.js';
 import { openRouterBounds } from './openrouter-bounds.js';
-import { chatOllama } from './ollama.js';
-import { chatBedrock } from './bedrock.js';
 
 /**
  * Get available providers based on configured API keys
@@ -229,12 +224,16 @@ export async function chat(
       throw new ExecutionLimitError('authority', 'Provider endpoint changed before dispatch.');
     let response: LLMResponse;
     try { switch (actualProvider) {
-      case 'anthropic':
+      case 'anthropic': {
+        const { chatAnthropic } = await import('./anthropic.js');
         response = await chatAnthropic(messages, backendTools, actualModel, onToken, options?.signal, limits);
         break;
-      case 'google':
+      }
+      case 'google': {
+        const { chatGoogle } = await import('./google.js');
         response = await chatGoogle(messages, backendTools, actualModel, onToken, options?.signal, limits);
         break;
+      }
       case 'openai':
         response = await (subscription ? chatChatGPT : chatOpenAI)(messages, backendTools, actualModel, onToken, options?.signal, limits);
         break;
@@ -247,22 +246,30 @@ export async function chat(
       case 'huggingface':
       case 'deepseek':
       case 'xai':
-      case 'cerebras':
+      case 'cerebras': {
+        const { chatOpenAICompatible } = await import('./compat.js');
         response = await chatOpenAICompatible(actualProvider, messages, backendTools, actualModel, onToken, options?.signal, limits);
         break;
-      case 'ollama':
+      }
+      case 'ollama': {
+        const { chatOllama } = await import('./ollama.js');
         response = await chatOllama(messages, backendTools, actualModel, onToken, { ...options, ...limits });
         break;
-      case 'openai-compat':
+      }
+      case 'openai-compat': {
+        const { chatOpenAICompatible } = await import('./compat.js');
         response = await chatOpenAICompatible(actualProvider, messages, backendTools, actualModel, onToken, options?.signal, limits);
         break;
+      }
       case 'bedrock': {
         const bedrockBase = config.getBaseUrl('bedrock');
         if (bedrockBase) {
           // Gateway/proxy mode (existing)
+          const { chatOpenAICompatible } = await import('./compat.js');
           response = await chatOpenAICompatible(actualProvider, messages, backendTools, actualModel, onToken, options?.signal, limits);
         } else {
           // Native AWS mode
+          const { chatBedrock } = await import('./bedrock.js');
           response = await chatBedrock(messages, backendTools, actualModel, onToken, options?.signal, maxOutputTokens, limits.retainCompletedResponse);
         }
         break;
@@ -299,10 +306,11 @@ export async function chat(
     // Admission errors are not provider failures and must not create a network retry.
     let ticket: string | undefined;
     try {
-      if(actualProvider==='anthropic')assertAnthropicEffort(actualModel,limits.reasoningEffort);
+      if(actualProvider==='anthropic'){const { assertAnthropicEffort } = await import('./anthropic.js'); assertAnthropicEffort(actualModel,limits.reasoningEffort);}
       if(actualProvider==='openai')assertOpenAIEffort(actualModel,limits.reasoningEffort);
       if(attemptBudget?.inputCounting){
         if(actualProvider!=='anthropic')throw new ExecutionLimitError('authority','Input counting is unavailable for this provider protocol.');
+        const { countAnthropicInput } = await import('./anthropic.js');
         limits.inputCount=await cancellable(countAnthropicInput(messages,backendTools,actualModel,!!onToken,options?.signal,limits),options?.signal);
         if(providerTarget(actualProvider as HealthProvider).key!==target)throw new ExecutionLimitError('authority','Provider endpoint changed during token counting.');
       }

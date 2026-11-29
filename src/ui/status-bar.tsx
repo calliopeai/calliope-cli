@@ -78,9 +78,13 @@ function StatusBarInner({
     : <Text color={successColor}>[OK]</Text>;
 
   const isNarrow = termWidth < 80;
+  const cachedTokens = stats.cachedTokens ?? 0;
+  const cachePct = stats.inputTokens > 0 && cachedTokens > 0
+    ? Math.min(100, Math.round((cachedTokens / stats.inputTokens) * 100))
+    : 0;
 
-  // Git status (cached, only computed when not narrow)
-  const gitInfo = !isNarrow ? getGitStatus() : null;
+  // Git status (non-blocking stale-while-revalidate, only computed when not narrow)
+  const gitInfo = !isNarrow ? getGitStatus(undefined, { nonBlocking: true }) : null;
   const gitBranch = gitInfo?.branch ?? null;
 
   return (
@@ -95,6 +99,7 @@ function StatusBarInner({
         {isNarrow ? null : <>
           {' │ '}
           {formatTokenCount(stats.inputTokens)}↑ {formatTokenCount(stats.outputTokens)}↓
+          {cachePct > 0 && termWidth >= 110 ? <Text color={successColor}> ({cachePct}% cached)</Text> : null}
         </>}
         {' │ '}
         {formatCost(stats.cost)}

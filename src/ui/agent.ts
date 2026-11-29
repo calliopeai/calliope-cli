@@ -111,18 +111,18 @@ export function validateAndRepairMessagesImpl(ctx: AgentContext): boolean {
   const messages = ctx.llmMessages.current;
   let repaired = false;
 
+  // Build O(1) lookup of existing tool result IDs instead of O(N^2) slice().some()
+  const existingToolResults = new Set<string>();
+  for (const m of messages) {
+    if (m.role === 'tool' && m.toolCallId) existingToolResults.add(m.toolCallId);
+  }
+
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!;
     if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
-      // Check that each tool_use has a corresponding tool_result
       for (const toolCall of msg.toolCalls) {
-        const hasResult = messages.slice(i + 1).some(
-          m => m.role === 'tool' && m.toolCallId === toolCall.id
-        );
-        if (!hasResult) {
-          // Add a placeholder tool_result for the missing tool call
+        if (!existingToolResults.has(toolCall.id)) {
           ctx.debugLog('repair', 'Adding missing tool_result for', toolCall.id);
-          // Find the right position to insert (right after this assistant message or after existing tool results)
           let insertPos = i + 1;
           while (insertPos < messages.length && messages[insertPos]!.role === 'tool') {
             insertPos++;
@@ -132,6 +132,7 @@ export function validateAndRepairMessagesImpl(ctx: AgentContext): boolean {
             content: '[Error: Tool execution was interrupted. Please retry.]',
             toolCallId: toolCall.id,
           });
+          existingToolResults.add(toolCall.id);
           repaired = true;
         }
       }
@@ -148,9 +149,10 @@ const surfacedWarnings = new Set<string>();
 
 let previousTurnMode: string | null = null;
 
-/** Test seam: clear the plan-to-work transition tracking. */
+/** Test seam: clear the plan-to-work transition tracking and warning cache. */
 export function _resetModeTracking(): void {
   previousTurnMode = null;
+  surfacedWarnings.clear();
 }
 
 export async function runAgentImpl(ctx: AgentContext, content: MessageContent): Promise<boolean> {
@@ -193,10 +195,28 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
   let lastResponseCost: number | undefined;
   const blocked = new Set<string>();
   const toolProgress = new ToolProgress();
-  const showToolProgress = () => ctx.setActivityState(toolProgress.snapshot());
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastProgressFlush = 0;
+  const PROGRESS_THROTTLE_MS = 100;
+  const showToolProgress = (immediate = false) => {
+    const now = Date.now();
+    if (immediate || now - lastProgressFlush >= PROGRESS_THROTTLE_MS) {
+      if (progressTimer) { clearTimeout(progressTimer); progressTimer = undefined; }
+      lastProgressFlush = now;
+      ctx.setActivityState(toolProgress.snapshot());
+    } else if (!progressTimer) {
+      progressTimer = setTimeout(() => {
+        progressTimer = undefined;
+        lastProgressFlush = Date.now();
+        if (!ctx.signal?.aborted) ctx.setActivityState(toolProgress.snapshot());
+      }, PROGRESS_THROTTLE_MS - (now - lastProgressFlush));
+    }
+  };
   const failed = ctx.ledger?.getFailedApproachesMessage();
   if (failed) ctx.llmMessages.current.push({ role: 'user', content: failed });
+  ctx.circuitBreaker?.beginTurn();
   const clearDisplay = () => {
+    if (progressTimer) { clearTimeout(progressTimer); progressTimer = undefined; }
     toolProgress.clear();
     flusher?.destroy();
     ctx.setThinkingState(null);
@@ -240,11 +260,6 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
           maxIterations: isFiniteIterationLimit(maxIterations) ? maxIterations : undefined });
         ctx.setActivityState({ action: index === 1 ? 'Analyzing request' : 'Processing', target: `iteration ${index}`, startTime: Date.now() });
         ctx.llmMessages.current = summarization.validateMessageHistory(ctx.llmMessages.current);
-        const context = estimateContextUsage(request.provider, request.model, ctx.llmMessages.current, request.tools);
-        if (context.needsSummarization) {
-          const compact = summarization.summarizeConversation(ctx.llmMessages.current, { maxTokens: Math.floor(context.limit * 0.6) });
-          if (compact.summarizedCount > 0) ctx.llmMessages.current = compact.messages;
-        }
         // Mode directives are transient; compaction never writes them into history.
         let messages = [...ctx.llmMessages.current];
         if (ctx.mode === 'plan') messages.push({ role: 'system', content:
@@ -278,8 +293,14 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       onUsage: (response, request, cost) => {
         lastResponseCost = response.usage ? cost : undefined;
         if (!response.usage) return;
-        const { inputTokens, outputTokens } = response.usage;
-        ctx.setStats(s => ({ ...s, inputTokens: s.inputTokens + inputTokens, outputTokens: s.outputTokens + outputTokens, cost: s.cost + cost }));
+        const { inputTokens, outputTokens, cacheReadInputTokens = 0 } = response.usage;
+        ctx.setStats(s => ({
+          ...s,
+          inputTokens: s.inputTokens + inputTokens,
+          outputTokens: s.outputTokens + outputTokens,
+          cachedTokens: (s.cachedTokens ?? 0) + cacheReadInputTokens,
+          cost: s.cost + cost,
+        }));
         ctx.ledger?.recordTokens(inputTokens, outputTokens, cost);
         storage.recordCost(cost, request.provider, sessionId);
       },
