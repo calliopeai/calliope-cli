@@ -408,30 +408,14 @@ export async function playBootSplash(
       process.stdout.write(`${line}\n`);
     }
   } else {
-    const totalFrames = 16;
-    const frameMs = 32; // ~512ms total
-    let skipped = false;
-    let onKey: (() => void) | undefined;
-    const stdin = process.stdin;
-    const canListen = Boolean(stdin.isTTY && typeof stdin.setRawMode === 'function');
-    const prevRaw = canListen ? Boolean((stdin as NodeJS.ReadStream).isRaw) : false;
-
-    if (canListen) {
-      try {
-        (stdin as NodeJS.ReadStream).setRawMode(true);
-        stdin.resume();
-        onKey = () => { skipped = true; };
-        stdin.once('data', onKey);
-      } catch {
-        // Ignore raw mode failures on exotic terminals
-      }
-    }
-
+    // Keep process.stdin untouched so Ink owns raw mode and TTY stream state cleanly.
+    const totalFrames = 15;
+    const frameMs = 30; // ~450ms total
     let renderedRows = 0;
     process.stdout.write(HIDE_CURSOR);
     try {
       for (let i = 1; i <= totalFrames; i++) {
-        const progress = skipped || i === totalFrames ? 1 : i / totalFrames;
+        const progress = i === totalFrames ? 1 : i / totalFrames;
         const lines = renderBootSplashFrame({ ...options, width, depth }, progress);
 
         if (renderedRows > 0) {
@@ -442,20 +426,11 @@ export async function playBootSplash(
         }
         renderedRows = lines.length;
 
-        if (skipped || i === totalFrames) break;
+        if (i === totalFrames) break;
         await new Promise(resolve => setTimeout(resolve, frameMs));
       }
     } finally {
       process.stdout.write(SHOW_CURSOR);
-      if (canListen) {
-        try {
-          if (onKey) stdin.off('data', onKey);
-          (stdin as NodeJS.ReadStream).setRawMode(prevRaw);
-          if (!prevRaw) stdin.pause();
-        } catch {
-          // Ignore restore errors
-        }
-      }
     }
   }
 
