@@ -486,6 +486,7 @@ ${bold('calliope')} - Multi-model AI agent CLI
 ${bold('USAGE')}
   calliope [options] [prompt]
   calliope auth chatgpt login [client-id] | status | use <client-id> | logout | api-key
+  calliope auth google adc|login [--project <id>] [--location <region>] [--no-browser] [--reuse] | status | api-key | logout [--revoke]
   calliope permissions [list|reset|revoke <id>] [--json]   Inspect/revoke approvals
   calliope brain init|ingest|search|entity|neighbors|path|export [--json]   Local project knowledge
   calliope kg search|graph [--json]   Knowledge graph
