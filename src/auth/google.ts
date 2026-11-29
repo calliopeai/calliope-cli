@@ -12,6 +12,7 @@ import * as config from '../config.js';
 import { throwIfCancelled } from '../cancellation.js';
 
 export const GOOGLE_AI_STUDIO_KEY_URL = 'https://aistudio.google.com/apikey';
+export const GOOGLE_ADC_DOCS_URL = 'https://docs.cloud.google.com/docs/authentication/set-up-adc-local-dev-environment';
 export const DEFAULT_VERTEX_LOCATION = 'us-central1';
 
 export class GoogleAuthError extends Error {
@@ -31,15 +32,30 @@ export function defaultAdcPath(): string {
   return path.join(os.homedir(), '.config', 'gcloud', 'application_default_credentials.json');
 }
 
-export function hasGoogleAdcCredentials(): boolean {
+export interface AdcFileMetadata {
+  type: string;
+  quotaProject?: string;
+}
+
+export function readGoogleAdcMetadata(): AdcFileMetadata | undefined {
   const file = defaultAdcPath();
   try {
     const raw = fs.readFileSync(file, 'utf-8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return !!parsed && typeof parsed === 'object' && typeof parsed.type === 'string';
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') {
+      return undefined;
+    }
+    const quotaProject = typeof parsed.quota_project_id === 'string' && parsed.quota_project_id.trim()
+      ? parsed.quota_project_id.trim()
+      : undefined;
+    return { type: parsed.type, ...(quotaProject ? { quotaProject } : {}) };
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function hasGoogleAdcCredentials(): boolean {
+  return !!readGoogleAdcMetadata();
 }
 
 export function googleAdcSelected(): boolean {
@@ -54,6 +70,8 @@ export function googleAdcSelected(): boolean {
 function detectGcloudProject(): string | undefined {
   if (process.env.GOOGLE_CLOUD_PROJECT) return process.env.GOOGLE_CLOUD_PROJECT;
   if (process.env.GCLOUD_PROJECT) return process.env.GCLOUD_PROJECT;
+  const adcMeta = readGoogleAdcMetadata();
+  if (adcMeta?.quotaProject) return adcMeta.quotaProject;
   try {
     const out = execFileSync('gcloud', ['config', 'get-value', 'project'], {
       encoding: 'utf-8',
@@ -80,7 +98,7 @@ function runGcloudInteractive(args: string[], signal?: AbortSignal): Promise<voi
       signal?.removeEventListener('abort', onAbort);
       if (err.code === 'ENOENT') {
         reject(new GoogleAuthError(
-          `gcloud CLI not found. Install Google Cloud SDK (https://cloud.google.com/sdk/docs/install) for browser Sign in with Google, or use an API key from ${GOOGLE_AI_STUDIO_KEY_URL}.`,
+          `gcloud CLI not found. Install Google Cloud SDK (https://cloud.google.com/sdk/docs/install) to set up ADC (${GOOGLE_ADC_DOCS_URL}), or use an API key from ${GOOGLE_AI_STUDIO_KEY_URL}.`,
         ));
       } else {
         reject(new GoogleAuthError(`Failed to run gcloud: ${err.message}`));
@@ -99,37 +117,65 @@ export interface GoogleAuthStatus {
   apiKeyConfigured: boolean;
   adcConfigured: boolean;
   adcPath: string;
+  adcType?: string;
+  quotaProject?: string;
   project?: string;
   location: string;
+  adcDocsUrl: string;
 }
 
 export function googleAuthStatus(): GoogleAuthStatus {
   const cred = config.getProviderCred('google');
+  const adcMeta = readGoogleAdcMetadata();
   return {
     accessMethod: cred.accessMethod === 'google-adc' ? 'google-adc' : 'api-key',
     apiKeyConfigured: !!cred.apiKey,
-    adcConfigured: hasGoogleAdcCredentials(),
+    adcConfigured: !!adcMeta,
     adcPath: defaultAdcPath(),
+    ...(adcMeta?.type ? { adcType: adcMeta.type } : {}),
+    ...(adcMeta?.quotaProject ? { quotaProject: adcMeta.quotaProject } : {}),
     ...(cred.project ? { project: cred.project } : {}),
     location: cred.region || DEFAULT_VERTEX_LOCATION,
+    adcDocsUrl: GOOGLE_ADC_DOCS_URL,
   };
 }
 
 export async function loginGoogle(options: {
   project?: string;
   location?: string;
+  noBrowser?: boolean;
+  reuse?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<GoogleAuthStatus> {
   throwIfCancelled(options.signal);
-  await runGcloudInteractive(
-    ['auth', 'application-default', 'login', '--scopes=https://www.googleapis.com/auth/cloud-platform'],
-    options.signal,
-  );
+  const reuseExisting = Boolean(options.reuse && hasGoogleAdcCredentials());
+  if (!reuseExisting) {
+    const loginArgs = [
+      'auth',
+      'application-default',
+      'login',
+      '--scopes=https://www.googleapis.com/auth/cloud-platform',
+    ];
+    if (options.noBrowser) loginArgs.push('--no-launch-browser');
+    await runGcloudInteractive(loginArgs, options.signal);
+  }
   const project = options.project || detectGcloudProject();
   if (!project) {
     throw new GoogleAuthError(
-      'Signed in to Google, but no GCP project is configured. Re-run with: calliope auth google login --project <your-gcp-project-id>',
+      'Google ADC credentials are present, but no GCP project is configured. Re-run with: calliope auth google adc --project <your-gcp-project-id>',
     );
+  }
+  // Ensure ADC quota project is configured (matches Google's setup_adc.sh flow)
+  const adcMeta = readGoogleAdcMetadata();
+  if (adcMeta?.type === 'authorized_user' && (options.project || !adcMeta.quotaProject)) {
+    try {
+      await runGcloudInteractive(
+        ['auth', 'application-default', 'set-quota-project', project, '--quiet'],
+        options.signal,
+      );
+    } catch {
+      // Non-fatal if gcloud quota-project update fails (e.g. billing/API not yet enabled)
+    }
   }
   const location = options.location || config.getProviderCred('google').region || DEFAULT_VERTEX_LOCATION;
   config.setProviderCred('google', { accessMethod: 'google-adc', project, region: location });
@@ -144,19 +190,23 @@ export async function logoutGoogle(revoke = false, signal?: AbortSignal): Promis
   config.setProviderCred('google', { accessMethod: 'api-key' });
 }
 
-const USAGE = 'Usage: calliope auth google login [--project <id>] [--location <region>] | status | api-key | logout [--revoke]';
+const USAGE = 'Usage: calliope auth google adc|login [--project <id>] [--location <region>] [--no-browser] [--reuse] | status | api-key | logout [--revoke]';
 
 export async function runGoogleAuthCommand(args: string[], signal?: AbortSignal): Promise<void> {
   const action = args[0];
-  if (action === 'login') {
+  if (action === 'login' || action === 'adc') {
     let project: string | undefined;
     let location: string | undefined;
+    let noBrowser = false;
+    let reuse = false;
     for (let i = 1; i < args.length; i++) {
       if (args[i] === '--project' && args[i + 1]) { project = args[++i]; }
       else if (args[i] === '--location' && args[i + 1]) { location = args[++i]; }
+      else if (args[i] === '--no-browser') { noBrowser = true; }
+      else if (args[i] === '--reuse') { reuse = true; }
       else throw new GoogleAuthError(USAGE);
     }
-    const status = await loginGoogle({ project, location, signal });
+    const status = await loginGoogle({ project, location, noBrowser, reuse, signal });
     console.log(`Google Cloud ADC connected (project: ${status.project}, location: ${status.location}). Vertex AI access selected for Google.`);
     return;
   }

@@ -163,14 +163,14 @@ const bootWideFrames = Array.from({ length: 16 }, (_, i) =>
 const stories = [
   {
     id: 'boot-splash-wide',
-    title: 'On-Boot Living-ASCII Splash — Wide (110 cols, Emblem + Wordmark + Muse)',
+    title: 'On-Boot Living-ASCII Splash — Wide (110 cols, Emblem + CALLIOPE AI™)',
     width: 110,
     frame: bootWideFrames[bootWideFrames.length - 1],
     frames: bootWideFrames,
   },
   {
     id: 'boot-splash-standard',
-    title: 'On-Boot Living-ASCII Splash — Standard (84 cols, Emblem + Wordmark)',
+    title: 'On-Boot Living-ASCII Splash — Standard (84 cols, CALLIOPE AI™)',
     width: 84,
     frame: renderBootBlock(84, 1),
   },

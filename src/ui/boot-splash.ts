@@ -16,6 +16,7 @@ export const BRAND_COLORS = {
   primary: '#4086dd',
   accent: '#3abced',
   teal: '#0af0cf',
+  tealShadow: '#0d6b73',
   text: '#e6e8ee',
   muted: '#7d8496',
   divider: '#3b4661',
@@ -60,24 +61,14 @@ const WORDMARK_ART = [
   ' ╚═════╝╚═╝  ╚═╝╚══════╝╚══════╝╚═╝ ╚═════╝ ╚═╝     ╚══════╝',
 ];
 
-// 6-row stippled Muse bust & glowing teal tablet (shown on wide terminals >= 96 cols)
-// Zone map: M = muse sculpture, T = glowing teal tablet, B = tablet border
-const MUSE_ART = [
-  '    .:++*+:.      ',
-  '   :+*####*+:     ',
-  '    :*+##+*:  ╭──╮',
-  '   .:+####+:. │◈◈│',
-  '  :+*##++##*+:│══│',
-  '  ·:+##  ##+:·╰──╯',
-];
-
-const MUSE_ZONES = [
-  '    MMMMMMMM      ',
-  '   MMMMMMMMMM     ',
-  '    MMMMMMMM  BBBB',
-  '   MMMMMMMMMM BTTB',
-  '  MMMMMMMMMMMMBTTB',
-  '  MMMMMMMMMMMMBBBB',
+// 6-row "AI" + trademark lockup matching CALLIOPE typography (electric teal accent)
+const AI_ART = [
+  ' █████╗ ██╗ ™',
+  '██╔══██╗██║  ',
+  '███████║██║  ',
+  '██╔══██║██║  ',
+  '██║  ██║██║  ',
+  '╚═╝  ╚═╝╚═╝  ',
 ];
 
 const SHADOW_CHARS = new Set(['╗', '╔', '═', '║', '╚', '╝']);
@@ -87,8 +78,8 @@ export interface BootSplashOptions {
   width?: number;
   /** Override detected color depth (useful for tests & HTML preview). */
   depth?: ColorDepth;
-  /** Show the stippled Muse & tablet motif on wide terminals (default: true). */
-  showMuse?: boolean;
+  /** Show the geometric Calliope emblem on wide terminals (default: true). */
+  showEmblem?: boolean;
 }
 
 export interface BootFooterOptions {
@@ -161,7 +152,7 @@ interface CompositeCell {
   dim?: boolean;
 }
 
-function buildStandardGrid(includeMuse: boolean): CompositeCell[][] {
+function buildStandardGrid(includeEmblem: boolean): CompositeCell[][] {
   const rows = WORDMARK_ART.length;
   const grid: CompositeCell[][] = [];
 
@@ -170,30 +161,31 @@ function buildStandardGrid(includeMuse: boolean): CompositeCell[][] {
     // 2-space left margin
     row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
 
-    // 1) Emblem
-    const embLine = EMBLEM_ART[r] ?? '';
-    const embZone = EMBLEM_ZONES[r] ?? '';
-    for (let c = 0; c < embLine.length; c++) {
-      const ch = embLine[c]!;
-      const z = embZone[c] ?? ' ';
-      let hex: string = BRAND_COLORS.primary;
-      let bold = false;
-      if (z === 'P') {
-        hex = BRAND_COLORS.text;
-        bold = true;
-      } else if (z === 'T') {
-        hex = BRAND_COLORS.teal;
-        bold = true;
-      } else if (z === 'R') {
-        hex = brandGradientHex(c / Math.max(1, embLine.length - 1) * 0.5);
+    // 1) Optional Emblem (wide terminals >= 96 cols)
+    if (includeEmblem) {
+      const embLine = EMBLEM_ART[r] ?? '';
+      const embZone = EMBLEM_ZONES[r] ?? '';
+      for (let c = 0; c < embLine.length; c++) {
+        const ch = embLine[c]!;
+        const z = embZone[c] ?? ' ';
+        let hex: string = BRAND_COLORS.primary;
+        let bold = false;
+        if (z === 'P') {
+          hex = BRAND_COLORS.text;
+          bold = true;
+        } else if (z === 'T') {
+          hex = BRAND_COLORS.teal;
+          bold = true;
+        } else if (z === 'R') {
+          hex = brandGradientHex((c / Math.max(1, embLine.length - 1)) * 0.5);
+        }
+        row.push({ ch, hex, bold });
       }
-      row.push({ ch, hex, bold });
+      // 2-space gap between emblem and wordmark
+      row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
     }
 
-    // 2-space gap
-    row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
-
-    // 2) Wordmark
+    // 2) CALLIOPE wordmark (#4086dd -> #3abced gradient)
     const wordLine = WORDMARK_ART[r] ?? '';
     const wordLen = Math.max(1, wordLine.length - 1);
     for (let c = 0; c < wordLine.length; c++) {
@@ -203,28 +195,23 @@ function buildStandardGrid(includeMuse: boolean): CompositeCell[][] {
       } else if (SHADOW_CHARS.has(ch)) {
         row.push({ ch, hex: BRAND_COLORS.shadow, dim: true });
       } else {
-        row.push({ ch, hex: brandGradientHex(c / wordLen) });
+        row.push({ ch, hex: brandGradientHex((c / wordLen) * 0.72) });
       }
     }
 
-    // 3) Optional stippled Muse & glowing tablet on wide terminals
-    if (includeMuse) {
-      row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' }, { ch: ' ', hex: '' });
-      const museLine = MUSE_ART[r] ?? '';
-      const museZone = MUSE_ZONES[r] ?? '';
-      for (let c = 0; c < museLine.length; c++) {
-        const ch = museLine[c]!;
-        const z = museZone[c] ?? ' ';
-        if (ch === ' ') {
-          row.push({ ch: ' ', hex: '' });
-        } else if (z === 'T') {
-          row.push({ ch, hex: BRAND_COLORS.teal, bold: true });
-        } else if (z === 'B') {
-          row.push({ ch, hex: BRAND_COLORS.accent });
-        } else {
-          const t = (c / Math.max(1, museLine.length - 1)) * 0.65;
-          row.push({ ch, hex: brandGradientHex(t), dim: ch === '.' || ch === '·' || ch === ':' });
-        }
+    // 3) "AI ™" lockup in electric teal (#0af0cf)
+    row.push({ ch: ' ', hex: '' }, { ch: ' ', hex: '' });
+    const aiLine = AI_ART[r] ?? '';
+    for (let c = 0; c < aiLine.length; c++) {
+      const ch = aiLine[c]!;
+      if (ch === ' ') {
+        row.push({ ch: ' ', hex: '' });
+      } else if (ch === '™') {
+        row.push({ ch, hex: BRAND_COLORS.muted });
+      } else if (SHADOW_CHARS.has(ch)) {
+        row.push({ ch, hex: BRAND_COLORS.tealShadow, dim: true });
+      } else {
+        row.push({ ch, hex: BRAND_COLORS.teal, bold: true });
       }
     }
 
@@ -249,9 +236,9 @@ export function renderBootSplashFrame(
   const p = Math.max(0, Math.min(1, progress));
   const useColor = depth !== 'none';
 
-  // Narrow terminal fallback (< 78 cols): crisp 2-line emblem + wordmark badge
+  // Narrow terminal fallback (< 78 cols): crisp 2-line emblem + CALLIOPE AI™ badge
   if (width < 78) {
-    const badge = '◈ CALLIOPE';
+    const badge = '◈ CALLIOPE AI™';
     const resolved = p >= 1
       ? badge
       : badge
@@ -267,13 +254,17 @@ export function renderBootSplashFrame(
     if (!useColor) {
       return [`  ${resolved}`, '  Secure Private Intelligence'];
     }
-    const line1 = `  ${fg(BRAND_COLORS.teal, depth)}${BOLD}${resolved.slice(0, 1)}${RESET}${fg(BRAND_COLORS.accent, depth)}${BOLD}${resolved.slice(1)}${RESET}`;
+    const line1 =
+      `  ${fg(BRAND_COLORS.teal, depth)}${BOLD}${resolved.slice(0, 1)}${RESET}` +
+      `${fg(BRAND_COLORS.accent, depth)}${BOLD}${resolved.slice(1, 10)}${RESET}` +
+      `${fg(BRAND_COLORS.teal, depth)}${BOLD}${resolved.slice(10, 13)}${RESET}` +
+      `${fg(BRAND_COLORS.muted, depth)}${resolved.slice(13)}${RESET}`;
     const line2 = `  ${fg(BRAND_COLORS.muted, depth)}Secure Private Intelligence${RESET}`;
     return [line1, line2];
   }
 
-  const includeMuse = (options.showMuse ?? true) && width >= 98;
-  const grid = buildStandardGrid(includeMuse);
+  const includeEmblem = (options.showEmblem ?? true) && width >= 96;
+  const grid = buildStandardGrid(includeEmblem);
   const totalCols = grid[0]?.length ?? 1;
   const tick = Math.floor(p * 30);
 
@@ -417,30 +408,14 @@ export async function playBootSplash(
       process.stdout.write(`${line}\n`);
     }
   } else {
-    const totalFrames = 16;
-    const frameMs = 32; // ~512ms total
-    let skipped = false;
-    let onKey: (() => void) | undefined;
-    const stdin = process.stdin;
-    const canListen = Boolean(stdin.isTTY && typeof stdin.setRawMode === 'function');
-    const prevRaw = canListen ? Boolean((stdin as NodeJS.ReadStream).isRaw) : false;
-
-    if (canListen) {
-      try {
-        (stdin as NodeJS.ReadStream).setRawMode(true);
-        stdin.resume();
-        onKey = () => { skipped = true; };
-        stdin.once('data', onKey);
-      } catch {
-        // Ignore raw mode failures on exotic terminals
-      }
-    }
-
+    // Keep process.stdin untouched so Ink owns raw mode and TTY stream state cleanly.
+    const totalFrames = 15;
+    const frameMs = 30; // ~450ms total
     let renderedRows = 0;
     process.stdout.write(HIDE_CURSOR);
     try {
       for (let i = 1; i <= totalFrames; i++) {
-        const progress = skipped || i === totalFrames ? 1 : i / totalFrames;
+        const progress = i === totalFrames ? 1 : i / totalFrames;
         const lines = renderBootSplashFrame({ ...options, width, depth }, progress);
 
         if (renderedRows > 0) {
@@ -451,20 +426,11 @@ export async function playBootSplash(
         }
         renderedRows = lines.length;
 
-        if (skipped || i === totalFrames) break;
+        if (i === totalFrames) break;
         await new Promise(resolve => setTimeout(resolve, frameMs));
       }
     } finally {
       process.stdout.write(SHOW_CURSOR);
-      if (canListen) {
-        try {
-          if (onKey) stdin.off('data', onKey);
-          (stdin as NodeJS.ReadStream).setRawMode(prevRaw);
-          if (!prevRaw) stdin.pause();
-        } catch {
-          // Ignore restore errors
-        }
-      }
     }
   }
 
