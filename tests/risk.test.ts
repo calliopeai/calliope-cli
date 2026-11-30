@@ -207,9 +207,23 @@ describe('detectComplexity', () => {
   });
 
   it('should detect ambiguous requests', () => {
-    const result = detectComplexity('clean up this code');
+    const result = detectComplexity('clean this code');
     expect(result.isComplex).toBe(true);
     expect(result.reason).toContain('clean');
+  });
+
+  it('should not flag routine coding words as complex', () => {
+    for (const prompt of [
+      'fix this failing test',
+      'improve error handling in src/risk.ts',
+      'optimize the parser loop',
+      'handle null inputs in parseConfig',
+      'clean up unused imports in src/tools.ts',
+      'deal with the edge case in date formatting',
+      'sort out the typo in the button label',
+    ]) {
+      expect(detectComplexity(prompt).isComplex).toBe(false);
+    }
   });
 
   it('should detect scope indicators', () => {

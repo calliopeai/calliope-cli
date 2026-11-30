@@ -49,7 +49,46 @@ export interface ModalStateHook {
   setAvailableSessions: React.Dispatch<React.SetStateAction<SessionInfo[]>>;
   latestVersion: string | null;
   setLatestVersion: React.Dispatch<React.SetStateAction<string | null>>;
+  /** True only when modalMode has the payload required to render an interactive overlay. */
+  hasRenderableModal: boolean;
+  /** Close any active modal and clear all modal payloads. */
+  closeModal: () => void;
   reset: () => void;
+}
+
+export function isModalRenderable(state: Pick<
+  ModalStateHook,
+  | 'modalMode'
+  | 'toolOutput'
+  | 'availableModels'
+  | 'latestVersion'
+  | 'previousSession'
+  | 'pendingComplexPrompt'
+  | 'providerEntries'
+  | 'pendingSetupProvider'
+>): boolean {
+  switch (state.modalMode) {
+    case 'none':
+    case 'confirm':
+      return false;
+    case 'tool-output':
+      return state.toolOutput !== null;
+    case 'model':
+      return state.availableModels.length > 0;
+    case 'sessions':
+    case 'keys':
+      return true;
+    case 'upgrade':
+      return state.latestVersion !== null;
+    case 'session-resume':
+      return state.previousSession !== null;
+    case 'complexity-warning':
+      return state.pendingComplexPrompt !== null;
+    case 'provider':
+      return state.providerEntries.length > 0;
+    case 'api-key-setup':
+      return state.pendingSetupProvider !== null;
+  }
 }
 
 export function useModalState(): ModalStateHook {
@@ -63,8 +102,9 @@ export function useModalState(): ModalStateHook {
   const [availableSessions, setAvailableSessions] = useState<SessionInfo[]>([]);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
 
-  const reset = useCallback(() => {
-    setModalMode('none'); setToolOutput(null);
+  const closeModal = useCallback(() => {
+    setModalMode('none');
+    setToolOutput(null);
     setProviderEntries([]);
     setPendingSetupProvider(null);
     setPendingComplexPrompt(null);
@@ -73,6 +113,17 @@ export function useModalState(): ModalStateHook {
     setAvailableSessions([]);
     setLatestVersion(null);
   }, []);
+
+  const hasRenderableModal = isModalRenderable({
+    modalMode,
+    toolOutput,
+    availableModels,
+    latestVersion,
+    previousSession,
+    pendingComplexPrompt,
+    providerEntries,
+    pendingSetupProvider,
+  });
 
   return useMemo(() => ({
     modalMode, setModalMode, toolOutput, setToolOutput,
@@ -83,10 +134,12 @@ export function useModalState(): ModalStateHook {
     availableModels, setAvailableModels,
     availableSessions, setAvailableSessions,
     latestVersion, setLatestVersion,
-    reset,
+    hasRenderableModal,
+    closeModal,
+    reset: closeModal,
   }), [
     modalMode, toolOutput, providerEntries, pendingSetupProvider,
     pendingComplexPrompt, previousSession, availableModels,
-    availableSessions, latestVersion, reset,
+    availableSessions, latestVersion, hasRenderableModal, closeModal,
   ]);
 }

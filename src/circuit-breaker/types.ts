@@ -120,4 +120,6 @@ export interface BreakerCheckResult {
   breaker?: BreakerType;
   message?: string;
   data?: Record<string, unknown>;
+  /** Breakers currently in the open state when no new trip occurred on this check. */
+  openBreakers?: BreakerType[];
 }
