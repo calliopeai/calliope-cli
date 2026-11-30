@@ -273,7 +273,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
           + 'Treat their message as approval to execute the plan discussed above. '
           + 'Carry it out now using tools, step by step. '
           + 'Never state that work is done unless you performed it with tool calls in this turn.' });
-        else if (ctx.mode === 'work' && !justLeftPlanMode) messages.push({ role: 'system', content:
+        else if (ctx.mode === 'work' && !justLeftPlanMode && index === 1) messages.push({ role: 'system', content:
           'You are in WORK mode: execute directly. '
           + 'Read relevant files, make the requested edits, and run verification directly. '
           + 'Do not ask permission or call create_plan unless the user explicitly asks for a plan '
