@@ -234,14 +234,26 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   let reason: TurnReason | 'error' = 'iteration_limit';
   let iterations = recovered?.progress.iterations ?? 0;
   let budget: BudgetVerdict | undefined;
-  let permissionCancelled = false;
-  let checkpointFailed = false;
-  let providerCheckpointFailed: ExecutionLimitError | undefined;
+  type ExecuteOutcome =
+    | { readonly kind: 'completed' }
+    | { readonly kind: 'waiting_for_user' }
+    | { readonly kind: 'permission_cancelled' };
+  type TerminalFailure =
+    | { readonly kind: 'checkpoint'; readonly error: unknown }
+    | { readonly kind: 'provider_checkpoint'; readonly error: ExecutionLimitError }
+    | { readonly kind: 'question_commit'; readonly error: unknown }
+    | { readonly kind: 'safety'; readonly error: unknown }
+    | { readonly kind: 'control'; readonly error: unknown }
+    | { readonly kind: 'completion'; readonly error: unknown };
+  let terminalFailure: TerminalFailure | null = null;
   let checkpointWaitCancelled = false;
-  let questionCommitFailed = false;
-  let safetyFailed = false;
-  let controlFailed = false;
-  let completionFailed = false;
+  const isCheckpointFailed = () => terminalFailure?.kind === 'checkpoint';
+  const getProviderCheckpointError = (): ExecutionLimitError | undefined =>
+    terminalFailure?.kind === 'provider_checkpoint' ? terminalFailure.error : undefined;
+  const isNonFatalBoundaryExit = (error: unknown): boolean =>
+    isCancellation(error)
+    || (error instanceof ExecutionLimitError && (error.code === 'budget' || error.code === 'deadline'))
+    || (error instanceof Error && error.name === 'RuntimeBudgetExceeded');
   let completionChecks = recovered?.progress.completionChecks ?? 0;
   let continuations = recovered?.runtimeState.continuations ?? 0;
   let verification: CompletionVerification | undefined;
@@ -293,7 +305,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   // Parallel tools can finish together: serialize snapshots and copy each boundary now.
   let checkpointTail = Promise.resolve();
   const checkpoint = (status: RecoveryStatus): Promise<void> => {
-    if (!options.onCheckpoint || checkpointFailed) return checkpointTail;
+    if (!options.onCheckpoint || isCheckpointFailed()) return checkpointTail;
     // Message entries in messages.current are append-only immutable objects; a shallow
     // slice avoids O(N^2) structuredClone overhead across multi-tool turns.
     const copy = messages.current.slice();
@@ -306,7 +318,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     const capturedRuntime = runtimeState ? structuredClone(runtimeState) : undefined;
     if (capturedRuntime?.version === 2) validateTurnRuntimeState(capturedRuntime);
     let writeStarted = false, locallySaved = false;
-    const preceding = status === 'cancelled' && signal?.aborted && checkpointWaitCancelled && !checkpointFailed
+    const preceding = status === 'cancelled' && signal?.aborted && checkpointWaitCancelled && !isCheckpointFailed()
       ? checkpointTail.catch(error => { if (!isCancellation(error)) throw error; }) : checkpointTail;
     checkpointTail = preceding.then(async () => {
       writeStarted = true;
@@ -326,7 +338,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       if (signal?.aborted && isCancellation(error) &&
           (locallySaved || !writeStarted && checkpointWaitCancelled))
         checkpointWaitCancelled = true;
-      else checkpointFailed = true;
+      else terminalFailure = { kind: 'checkpoint', error };
       throw error;
     });
     return checkpointTail;
@@ -337,9 +349,9 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     try {
       const result: unknown = await cancellable(Promise.resolve(options.onTurnProgressCommitted(Object.freeze(structuredClone(progress)), signal)), signal);
       if (result !== undefined) throw new Error('Invalid allowance acknowledgment.');
-    } catch {
+    } catch (error) {
       throwIfCancelled(signal);
-      controlFailed = true;
+      terminalFailure ??= { kind: 'control', error };
       throw new Error('Turn allowance checkpoint was not acknowledged.');
     }
   };
@@ -399,7 +411,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   const checkBudget = () => {
     if (recovered && providerTarget(recovered.request.provider).key !== recovered.request.target)
       throw new ExecutionLimitError('authority', 'Original recovery provider target changed.');
-    if (providerCheckpointFailed) throw providerCheckpointFailed;
+    if (terminalFailure?.kind === 'provider_checkpoint') throw terminalFailure.error;
     guard?.assertActive(signal);
     if (!hasBudgetCaps(caps)) return;
     const verdict = evaluateBudget(caps, { runCostUsd: totals.cost, runTokens: totals.inputTokens + totals.outputTokens, projectCostUsd: trackProject ? loadProjectSpend(options.cwd).spentUsd : 0 });
@@ -421,20 +433,20 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     if (!options.control) return false;
     const before = messages.current.length;
     try { await options.control.boundary(controlBoundary, allowSteering); }
-    catch (error) { controlFailed = true; throw error; }
+    catch (error) { if (!isNonFatalBoundaryExit(error)) terminalFailure ??= { kind: 'control', error }; throw error; }
     throwIfCancelled(signal); checkBudget();
     return messages.current.length > before;
   };
   const parked = async <T>(operation: Promise<T>): Promise<T> => {
     if (!options.control) return cancellable(operation, signal);
     try { return await options.control.parked(operation, controlBoundary); }
-    catch (error) { controlFailed = true; throw error; }
+    catch (error) { if (!isNonFatalBoundaryExit(error)) terminalFailure ??= { kind: 'control', error }; throw error; }
   };
   const providerOperation = (purpose: ProviderRequestPurpose, parentOperationId: string | null = null): ProviderOperation =>
     Object.freeze({ id: randomUUID(), purpose, parentOperationId });
   const requestCore = async (input: RuntimeRequest, extra: ChatOptions, stream: boolean, operation: ProviderOperation): Promise<LLMResponse> => {
     toolRuntime?.assertAvailable();
-    if (providerCheckpointFailed) throw providerCheckpointFailed;
+    if (terminalFailure?.kind === 'provider_checkpoint') throw terminalFailure.error;
     if (runtimeState) { effect({ kind: 'provider', id: operation.id }); await checkpoint('active'); }
     throwIfCancelled(signal);
     await guard?.refreshAuthority(signal);
@@ -496,8 +508,11 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           const acknowledgment: unknown = await retainProviderResponse!(Object.freeze({ ...responseContext, checkpoint }));
           if (acknowledgment !== undefined) throw new Error('Invalid runtime provider acknowledgment');
         } catch {
-          providerCheckpointFailed ??= new ExecutionLimitError('unavailable', 'Runtime provider response checkpoint was not acknowledged; no further execution is authorized.');
-          throw providerCheckpointFailed;
+          const failure = terminalFailure?.kind === 'provider_checkpoint'
+            ? terminalFailure.error
+            : new ExecutionLimitError('unavailable', 'Runtime provider response checkpoint was not acknowledged; no further execution is authorized.');
+          terminalFailure ??= { kind: 'provider_checkpoint', error: failure };
+          throw failure;
         }
       } } : {}),
       ...(responseContext && retainProviderRequest ? { onRequestReserved: async (checkpoint: import('../providers/types.js').ProviderRequestCheckpoint) => {
@@ -505,8 +520,11 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           const acknowledgment: unknown = await retainProviderRequest(Object.freeze({ ...responseContext, checkpoint }));
           if (acknowledgment !== undefined) throw new Error('Invalid runtime provider request acknowledgment');
         } catch {
-          providerCheckpointFailed ??= new ExecutionLimitError('unavailable', 'Runtime provider request checkpoint was not acknowledged; no further execution is authorized.');
-          throw providerCheckpointFailed;
+          const failure = terminalFailure?.kind === 'provider_checkpoint'
+            ? terminalFailure.error
+            : new ExecutionLimitError('unavailable', 'Runtime provider request checkpoint was not acknowledged; no further execution is authorized.');
+          terminalFailure ??= { kind: 'provider_checkpoint', error: failure };
+          throw failure;
         }
       } } : {}),
       reasoningEffort: options.reasoningEffort,
@@ -574,7 +592,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         // Its saved revision must stay stable until the host acknowledges it.
         // Pause remains requested until this already-started receipt settles.
         await cancellable(options.onQuestionCommitted(structuredClone(call), structuredClone(result), signal), signal);
-      } catch (error) { questionCommitFailed = true; throw error; }
+      } catch (error) { if (!isCancellation(error)) terminalFailure ??= { kind: 'question_commit', error }; throw error; }
       throwIfCancelled(signal); checkBudget();
     }
     await options.onToolResult?.(structuredClone(call), result, iterations, output);
@@ -591,7 +609,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       await checkpoint('active');
     }
   };
-  const execute = async (pendingCall: ToolCall): Promise<boolean> => {
+  const execute = async (pendingCall: ToolCall): Promise<ExecuteOutcome> => {
     const call = structuredClone(pendingCall), outputCall = structuredClone(call);
     throwIfCancelled(signal);
     checkBudget();
@@ -623,19 +641,18 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     const decision = await authorize();
     throwIfCancelled(signal);
     if (decision.decision === 'cancelled') {
-      permissionCancelled = true;
       if (runtimeState?.version === 2) await settleToolEffect(call);
-      return true;
+      return { kind: 'permission_cancelled' };
     }
     if (decision.decision !== 'allow') {
       await report(call, { toolCallId: call.id, result: decision.reason, isError: true }, decision.durationMs);
       if (runtimeState?.version === 2) await settleToolEffect(call);
-      return false;
+      return { kind: 'completed' };
     }
     await checkpointTail;
     throwIfCancelled(signal);
     if (options.onSafetyBranch && ['medium', 'high', 'critical'].includes(assessToolRisk(call).level)) {
-      safetyBranch ??= Promise.resolve().then(() => { throwIfCancelled(signal); return options.onSafetyBranch!(structuredClone(call)); }).catch(error => { if (!isCancellation(error)) safetyFailed = true; throw error; });
+      safetyBranch ??= Promise.resolve().then(() => { throwIfCancelled(signal); return options.onSafetyBranch!(structuredClone(call)); }).catch(error => { if (!isCancellation(error)) terminalFailure ??= { kind: 'safety', error }; throw error; });
       await safetyBranch;
     }
     // A parallel result may have failed to persist while this tool awaited permission.
@@ -651,7 +668,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     }
     const runTool = async (): Promise<ToolResult> => {
       await checkpointTail;
-      if (safetyFailed) await safetyBranch;
+      if (terminalFailure?.kind === 'safety') await safetyBranch;
       await guard?.refreshAuthority(signal);
       throwIfCancelled(signal);
       const invalid = validateAdmission?.();
@@ -680,8 +697,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       if (retryDecision.decision !== 'allow') {
         await report(call, { toolCallId: call.id, result: retryDecision.reason, isError: true }, Date.now() - toolStarted);
         if (runtimeState?.version === 2) await settleToolEffect(call);
-        if (retryDecision.decision === 'cancelled') permissionCancelled = true;
-        return retryDecision.decision === 'cancelled';
+        return retryDecision.decision === 'cancelled' ? { kind: 'permission_cancelled' } : { kind: 'completed' };
       }
       result = await runTool();
       throwIfCancelled(signal);
@@ -702,7 +718,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     }
     const waiting = !result.isError && !answeredQuestion && ['ask_question', 'create_plan'].includes(call.name);
     if (!waiting) await settleToolEffect(call);
-    return waiting;
+    return waiting ? { kind: 'waiting_for_user' } : { kind: 'completed' };
   };
 
   runlog.runStart({ mode: options.client ?? 'library', session: options.sessionId, cwd: options.cwd, provider: options.provider, model: currentRequest.model, config: config.getConfig() as unknown as Record<string, unknown> });
@@ -763,7 +779,8 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
             checkBudget();
             return response;
           }, currentRequest.tools)));
-        if (providerCheckpointFailed) throw providerCheckpointFailed;
+        const providerError = getProviderCheckpointError();
+        if (providerError) throw providerError;
         if (compressed.compressed) {
           messages.current = compressed.messages;
           currentRequest.messages = messages.current;
@@ -822,7 +839,8 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         response = await repairToolCalls({ ...currentRequest, response, repairedIds, signal,
           request: async (repairMessages, format) => { const value = await request({ ...currentRequest, messages: repairMessages }, { format }, false, providerOperation('repair', primaryOperation.id)); checkBudget(); return value; },
           onRepair: options.onRepair });
-        if (providerCheckpointFailed) throw providerCheckpointFailed;
+        const repairProviderError = getProviderCheckpointError();
+        if (repairProviderError) throw repairProviderError;
         throwIfCancelled(signal);
         const pendingCalls = response.toolCalls ? structuredClone(response.toolCalls) : undefined;
         messages.current.push({ role: 'assistant', content: response.content, ...(pendingCalls?.length ? { toolCalls: structuredClone(pendingCalls) } : {}), providerMetadata: { ...response.providerMetadata, calliopeRouting: { provider: currentRequest.provider, model: currentRequest.model } } });
@@ -902,7 +920,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
               }
               verification = Object.freeze({ sessionId: options.sessionId, revision: proposal.revision,
                 checksum: proposal.checksum, evidenceSha256: verdict.evidenceSha256, checks: completionChecks });
-            } catch (error) { completionFailed = true; throw error; }
+            } catch (error) { if (!isNonFatalBoundaryExit(error)) terminalFailure ??= { kind: 'completion', error }; throw error; }
           }
           reason = truncated ? 'length' : 'completed';
           await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
@@ -910,21 +928,31 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         }
         const canParallel = options.parallel && !pendingCalls.some(call => ['ask_question', 'create_plan'].includes(call.name));
         const stages = canParallel ? analyzeDependencies(pendingCalls).stages : pendingCalls.map(call => [call]);
-        let pause = false;
+        let stageExit: 'permission_cancelled' | 'waiting_for_user' | null = null;
         for (const stage of stages) {
           await boundary(false);
           const results = await Promise.allSettled(stage.map(execute));
           const failed = results.find(result => result.status === 'rejected');
           if (failed?.status === 'rejected') throw failed.reason;
-          pause = results.some(result => result.status === 'fulfilled' && result.value);
-          if (pause) break;
+          const outcomes = results
+            .filter((result): result is PromiseFulfilledResult<ExecuteOutcome> => result.status === 'fulfilled')
+            .map(result => result.value);
+          if (outcomes.some(outcome => outcome.kind === 'permission_cancelled')) {
+            stageExit = 'permission_cancelled';
+            break;
+          }
+          if (outcomes.some(outcome => outcome.kind === 'waiting_for_user')) {
+            stageExit = 'waiting_for_user';
+            break;
+          }
         }
         await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
-        if (pause) { reason = permissionCancelled ? 'cancelled' : 'waiting_for_user'; break; }
+        if (stageExit) { reason = stageExit === 'permission_cancelled' ? 'cancelled' : 'waiting_for_user'; break; }
       } catch (error) {
-        if (providerCheckpointFailed) throw providerCheckpointFailed;
+        const providerError = getProviderCheckpointError();
+        if (providerError) throw providerError;
         toolRuntime?.assertAvailable();
-        if (checkpointFailed || questionCommitFailed || controlFailed || completionFailed || safetyFailed || signal?.aborted || isCancellation(error) || error instanceof HostToolRuntimeError || error instanceof ExecutionLimitError || (error instanceof Error && error.name === 'RuntimeBudgetExceeded')) throw error;
+        if (terminalFailure || signal?.aborted || isCancellation(error) || error instanceof HostToolRuntimeError || error instanceof ExecutionLimitError || (error instanceof Error && error.name === 'RuntimeBudgetExceeded')) throw error;
         if (runtimeState?.version === 2 && activeEffects.size) throw error;
         completePendingTools(messages.current, 'Tool execution interrupted');
         const action = await options.onError?.(error, iterations);
@@ -935,7 +963,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     }
     iterations = Math.min(iterations, limit);
   } catch (error) {
-    if (checkpointFailed || safetyFailed) { reason = 'error'; throw error; }
+    if (terminalFailure) { reason = 'error'; throw error; }
     if (signal?.aborted || isCancellation(error) || error instanceof ExecutionLimitError && error.code==='deadline') reason = 'cancelled';
     else if (error instanceof ExecutionLimitError && error.code==='budget') {
       reason = 'budget'; budget = { exceeded: true, message: error.message };
@@ -949,9 +977,9 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     options.control?.stop(new Error(`Turn ended: ${reason}`));
     completePendingTools(messages.current, reason);
     try {
-      if (!checkpointFailed) await checkpoint(reason === 'completed' || reason === 'cancelled' || reason === 'waiting_for_user' ? reason : 'interrupted');
+      if (!isCheckpointFailed()) await checkpoint(reason === 'completed' || reason === 'cancelled' || reason === 'waiting_for_user' ? reason : 'interrupted');
     } catch (error) {
-      if (!checkpointFailed && checkpointWaitCancelled && signal?.aborted && isCancellation(error)) {
+      if (!isCheckpointFailed() && checkpointWaitCancelled && signal?.aborted && isCancellation(error)) {
         reason = 'cancelled';
         try { await checkpoint('cancelled'); }
         catch (saveError) { reason = 'error'; throw saveError; }

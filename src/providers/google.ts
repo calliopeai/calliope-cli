@@ -388,7 +388,8 @@ async function chatGoogleGenAI(
     for (const candidate of candidates) {
       if (candidate.finishReason && candidate.finishReason!=='FINISH_REASON_UNSPECIFIED') { finishReason = normalizeFinishReason(candidate.finishReason); terminalReason=candidate.finishReason; }
       for (const part of candidate.content?.parts || []) {
-        if (part.text && !part.thought) { content += part.text; onToken?.(part.text); }
+        if (part.text && part.thought) { limits?.onThinking?.(part.text); }
+        else if (part.text && !part.thought) { content += part.text; onToken?.(part.text); }
         if (part.functionCall) {
           const callId = `gemini_${Date.now()}_${Math.random().toString(36).slice(2)}`;
           toolCalls.push({ id: callId, name: part.functionCall.name, arguments: part.functionCall.args || {} });

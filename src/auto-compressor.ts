@@ -250,8 +250,8 @@ export async function autoCompress(
 
   // Stage 1: try lightweight stale tool-output pruning before paying for full compaction
   const pruned = pruneStaleToolOutputs(messages, effectivePreserve);
-  if (pruned.prunedCount > 0) {
-    const prunedTokens = estimateInputTokens(pruned.messages, tools);
+  const prunedTokens = pruned.prunedCount > 0 ? estimateInputTokens(pruned.messages, tools) : currentTokens;
+  if (pruned.prunedCount > 0 && prunedTokens < currentTokens) {
     if (!getAutoCompressorStatus(prunedTokens, contextLimit).isAboveTriggerThreshold) {
       return {
         compressed: true,
@@ -264,15 +264,44 @@ export async function autoCompress(
     }
   }
 
-  const workingMessages = pruned.prunedCount > 0 ? pruned.messages : messages;
+  const workingMessages = pruned.prunedCount > 0 && prunedTokens < currentTokens ? pruned.messages : messages;
   const systemMessages = workingMessages.filter(m => m.role === 'system');
   const nonSystem = workingMessages.filter(m => m.role !== 'system');
-  const preserveCount = Math.min(effectivePreserve, nonSystem.length);
-  const splitIndex = findSafeSplitPoint(nonSystem, Math.max(0, nonSystem.length - preserveCount));
+  let preserveCount = Math.min(effectivePreserve, nonSystem.length);
+  let splitIndex = findSafeSplitPoint(nonSystem, Math.max(0, nonSystem.length - preserveCount));
+
+  // Honor targetThreshold on real-world context limits (>= 2048 tokens): if the kept tail
+  // alone still exceeds targetTokens (e.g. huge tool turns), adaptively step preserveCount
+  // down toward a safe floor of 2 so compaction doesn't re-trigger immediately.
+  const MIN_PRESERVE_FLOOR = 2;
+  while (
+    contextLimit >= 2048 &&
+    preserveCount > MIN_PRESERVE_FLOOR &&
+    estimateInputTokens([...systemMessages, ...nonSystem.slice(splitIndex)], tools) > status.targetTokens
+  ) {
+    const nextPreserve = Math.max(MIN_PRESERVE_FLOOR, Math.floor(preserveCount / 2));
+    if (nextPreserve === preserveCount) break;
+    const nextSplit = findSafeSplitPoint(nonSystem, Math.max(0, nonSystem.length - nextPreserve));
+    if (nextSplit <= splitIndex) break;
+    preserveCount = nextPreserve;
+    splitIndex = nextSplit;
+  }
+
   const toSummarize = nonSystem.slice(0, splitIndex);
   const toKeep = nonSystem.slice(splitIndex);
 
   if (toSummarize.length === 0) {
+    // Never discard Stage 1 pruning savings if full summarization had nothing to cut
+    if (pruned.prunedCount > 0 && prunedTokens < currentTokens) {
+      return {
+        compressed: true,
+        method: 'heuristic',
+        messages: pruned.messages,
+        originalTokens: currentTokens,
+        compressedTokens: prunedTokens,
+        summarizedCount: pruned.prunedCount,
+      };
+    }
     return {
       compressed: false,
       method: 'none',
@@ -288,7 +317,10 @@ export async function autoCompress(
   let method: 'llm' | 'heuristic' = 'heuristic';
 
   if (config.useLlm && !status.llmTemporarilyDisabled) {
-    summary = await llmSummarize(toSummarize, provider, config.compressionModel || model, signal, request);
+    const summaryModel = config.compressionModel && config.compressionModel !== 'auto'
+      ? config.compressionModel
+      : model;
+    summary = await llmSummarize(toSummarize, provider, summaryModel, signal, request);
     if (summary) {
       method = 'llm';
       resetAutoCompressorState();
@@ -315,6 +347,16 @@ export async function autoCompress(
 
   const compressedTokens = estimateInputTokens(compressed, tools);
   if (compressedTokens >= currentTokens) {
+    if (pruned.prunedCount > 0 && prunedTokens < currentTokens) {
+      return {
+        compressed: true,
+        method: 'heuristic',
+        messages: pruned.messages,
+        originalTokens: currentTokens,
+        compressedTokens: prunedTokens,
+        summarizedCount: pruned.prunedCount,
+      };
+    }
     return {
       compressed: false,
       method: 'none',

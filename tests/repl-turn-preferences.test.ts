@@ -311,12 +311,13 @@ it('runs without approval prompts in startup or in-session auto mode and restore
 
   await controller.input.onSubmitMessage('/mode work');
   await vi.waitFor(() => expect(controller.status.confirmMode).toBe(true));
-  requestPath = 'asked.txt';
+  // Work mode uses risk-based confirmation: high-risk writes (e.g. .crt) still prompt for approval
+  requestPath = 'asked.crt';
   const asked = controller.input.onSubmitMessage('Ask before this write');
   await vi.waitFor(() => expect(controller.modal.pendingApproval).toBeTruthy());
   controller.modal.onApprovalAnswer!(controller.modal.pendingApproval!.id, 'reject');
   await asked;
-  expect(existsSync(join(root, 'asked.txt'))).toBe(false);
+  expect(existsSync(join(root, 'asked.crt'))).toBe(false);
 
   await controller.input.onSubmitMessage('/permissions off');
   await vi.waitFor(() => expect(controller.status.confirmMode).toBe(false));

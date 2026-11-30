@@ -244,7 +244,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       prompt: summarizeMessageContent(content), messages: ctx.llmMessages,
       signal: ctx.signal, mode: ctx.mode, maxIterations,
       inheritScope: true, parallel: true, continueOnLength: true, tools: getTools,
-      confirmation: ctx.confirmMode ? 'interactive' : 'none',
+      confirmation: ctx.confirmMode ? (ctx.mode === 'work' ? 'risk' : 'interactive') : 'none',
       approvals: ctx.approvals,
       approve: ctx.approve ? (_call, decision) => ctx.approve!(decision, ctx.signal) : undefined,
       prepare: async (request, index) => {
@@ -273,6 +273,11 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
           + 'Treat their message as approval to execute the plan discussed above. '
           + 'Carry it out now using tools, step by step. '
           + 'Never state that work is done unless you performed it with tool calls in this turn.' });
+        else if (ctx.mode === 'work' && !justLeftPlanMode && index === 1) messages.push({ role: 'system', content:
+          'You are in WORK mode: execute directly. '
+          + 'Read relevant files, make the requested edits, and run verification directly. '
+          + 'Do not ask permission or call create_plan unless the user explicitly asks for a plan '
+          + 'or you are genuinely blocked by ambiguity with materially different outcomes.' });
         return { ...request, messages };
       },
       onCompression: result => {

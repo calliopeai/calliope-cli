@@ -18,6 +18,10 @@ const SHELL_PATTERNS: Record<RiskLevel, RegExp[]> = {
     /^head\s/,
     /^tail\s/,
     /^grep\s/,
+    /^rg(\s|$)/,
+    /^fd(\s|$)/,
+    /^awk\s/,
+    /^sed\s/,
     /^pwd$/,
     /^echo\s/,
     /^wc\s/,
@@ -57,8 +61,22 @@ const SHELL_PATTERNS: Record<RiskLevel, RegExp[]> = {
     /^npm\s+i(\s|$)/,
     /^npm\s+update/,
     /^npm\s+ci/,
-    /^yarn(\s+install)?/,
+    /^npm\s+test(\s|$)/,
+    /^npm\s+run(\s|$)/,
     /^pnpm\s+install/,
+    /^pnpm\s+test(\s|$)/,
+    /^pnpm\s+run(\s|$)/,
+    /^yarn(\s+install)?/,
+    /^yarn\s+test(\s|$)/,
+    /^yarn\s+run(\s|$)/,
+    /^vitest(\s|$)/,
+    /^jest(\s|$)/,
+    /^pytest(\s|$)/,
+    /^cargo\s+(test|build|check)(\s|$)/,
+    /^go\s+(test|build)(\s|$)/,
+    /^make(\s|$)/,
+    /^find(\s|$)/,
+    /^sed\s+-i/,
     /^pip\s+install/,
     /^mkdir\s/,
     /^touch\s/,
@@ -98,10 +116,10 @@ const SHELL_PATTERNS: Record<RiskLevel, RegExp[]> = {
     /^kill\s/,
     /^pkill\s/,
     /^killall\s/,
-    // Output redirection to a file (> truncate or >> append). The critical
-    // >/dev/ rule is checked earlier; everything else writing via redirect
-    // requires confirmation. Allows an optional leading fd (e.g. 2>).
-    /\d?>>?\s*\S/,
+    // Output redirection to a file (> truncate or >> append). Harmless fd
+    // duplication (e.g. 2>&1) and /dev/null sinks do not escalate to high;
+    // critical >/dev/* device writes are checked earlier.
+    /\d?>>?\s*(?!&\d+(?:\s|$|[;&|]))(?!\/dev\/null(?:\s|$|[;&|]))\S/,
   ],
   
   critical: [
@@ -120,7 +138,7 @@ const SHELL_PATTERNS: Record<RiskLevel, RegExp[]> = {
     /^fdisk/,
     /^parted/,
     /^format/,
-    />\s*\/dev\//,
+    />\s*\/dev\/(?!null(?:\s|$|[;&|]))/,
     /^git\s+push.*--force/,
     /^git\s+push.*-f/,
     /^git\s+reset\s+--hard/,
@@ -237,7 +255,14 @@ const TOOL_BASE_RISK: Record<string, RiskLevel> = {
   brain_search: 'none',
   brain_entity: 'none',
   list_files: 'none',
+  glob: 'none',
+  grep: 'none',
+  mermaid: 'none',
+  ask_question: 'none',
+  create_plan: 'none',
+  web_search: 'medium',
   write_file: 'medium',
+  edit_file: 'medium',
   shell: 'low', // Will be overridden by command analysis
 };
 
@@ -252,9 +277,73 @@ export function assessToolRisk(toolCall: ToolCall): RiskAssessment {
     return assessShellRisk(args.command);
   }
   
-  // Special handling for write_file - check the path
-  if (name === 'write_file' && typeof args.path === 'string') {
+  // Special handling for git tool - inspect operation and args
+  if (name === 'git') {
+    const operation = typeof args.operation === 'string' ? args.operation.trim().toLowerCase() : '';
+    const extraArgs = typeof args.args === 'string' ? args.args : '';
+    if (operation === 'status' || operation === 'diff' || operation === 'log' || operation === 'branch') {
+      return {
+        level: 'low',
+        reason: `Read-only git operation: ${operation}`,
+        requiresConfirmation: false,
+      };
+    }
+    if (operation === 'push') {
+      if (/(?:^|\s)(--force|-f)(?:\s|$)/.test(extraArgs)) {
+        return {
+          level: 'critical',
+          reason: 'Force push to git remote',
+          requiresConfirmation: true,
+        };
+      }
+      return {
+        level: 'high',
+        reason: 'Git push to remote',
+        requiresConfirmation: true,
+      };
+    }
+    if (operation === 'add' || operation === 'commit' || operation === 'stash' || operation === 'pull') {
+      return {
+        level: 'medium',
+        reason: `Git workspace operation: ${operation}`,
+        requiresConfirmation: false,
+      };
+    }
+    return {
+      level: 'medium',
+      reason: operation ? `Git operation: ${operation}` : 'Git operation',
+      requiresConfirmation: false,
+    };
+  }
+
+  // Special handling for configure tool - inspect action
+  if (name === 'configure') {
+    const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+    if (action === 'get' || action === 'list' || action === 'discover') {
+      return {
+        level: 'none',
+        reason: `Read-only configuration lookup: ${action}`,
+        requiresConfirmation: false,
+      };
+    }
+    if (action === 'set' || action === 'panel') {
+      return {
+        level: 'medium',
+        reason: `Configuration update: ${action}`,
+        requiresConfirmation: false,
+      };
+    }
+    return {
+      level: 'medium',
+      reason: action ? `Configuration operation: ${action}` : 'Configuration operation',
+      requiresConfirmation: false,
+    };
+  }
+
+  // Special handling for write_file and edit_file - check the path
+  if ((name === 'write_file' || name === 'edit_file') && typeof args.path === 'string') {
     const filePath = args.path;
+    const verb = name === 'edit_file' ? 'Editing' : 'Writing to';
     
     // Check for critical paths
     for (const criticalPath of CRITICAL_PATHS) {
@@ -262,7 +351,7 @@ export function assessToolRisk(toolCall: ToolCall): RiskAssessment {
       if (filePath.startsWith(expandedPath) || filePath.startsWith(criticalPath)) {
         return {
           level: 'critical',
-          reason: `Writing to sensitive path: ${criticalPath}`,
+          reason: `${verb} sensitive path: ${criticalPath}`,
           requiresConfirmation: true,
         };
       }
@@ -272,14 +361,14 @@ export function assessToolRisk(toolCall: ToolCall): RiskAssessment {
     if (/\.(env|pem|key|crt|ssh|gpg)$/i.test(filePath)) {
       return {
         level: 'high',
-        reason: 'Writing to sensitive file type',
+        reason: `${verb} sensitive file type`,
         requiresConfirmation: true,
       };
     }
     
     return {
       level: 'medium',
-      reason: 'File write operation',
+      reason: name === 'edit_file' ? 'File edit operation' : 'File write operation',
       requiresConfirmation: false,
     };
   }
@@ -308,8 +397,22 @@ function getRiskReason(toolName: string, level: RiskLevel): string {
       return 'Read-only file access';
     case 'list_files':
       return 'Read-only directory listing';
+    case 'glob':
+      return 'Read-only file pattern search';
+    case 'grep':
+      return 'Read-only content search';
+    case 'mermaid':
+      return 'Diagram rendering, no side effects';
+    case 'ask_question':
+      return 'User clarification prompt, no side effects';
+    case 'create_plan':
+      return 'Structured planning, no side effects';
+    case 'web_search':
+      return 'Read-only web search';
     case 'write_file':
       return 'File write operation';
+    case 'edit_file':
+      return 'File edit operation';
     case 'shell':
       return 'Shell command execution';
     default:
@@ -371,18 +474,13 @@ const COMPLEXITY_KEYWORDS = [
   'entire codebase',
   'whole project',
   'every file',
+  'drop table',
+  'drop database',
 ];
 
 const AMBIGUOUS_KEYWORDS = [
-  'clean up',
   'clean this',
-  'fix this',
-  'improve',
   'make better',
-  'optimize',
-  'handle',
-  'deal with',
-  'sort out',
 ];
 
 /**
