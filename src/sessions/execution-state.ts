@@ -3,10 +3,12 @@ import { invalid, object } from './format.js';
 export type ExecutionPhase = 'ready' | 'provider_pending' | 'response_recorded' | 'context_recorded' | 'tools_pending' | 'question_pending' | 'verification_pending';
 export interface RuntimeEffect { kind: 'provider' | 'tool' | 'question' | 'verification'; id: string }
 /** Phase facts are checkpoint evidence. They do not admit a replacement owner. */
-export interface TurnExecutionState {
-  phase: ExecutionPhase;
-  activeEffects: RuntimeEffect[];
-}
+export type TurnExecutionState =
+  | { phase: 'ready' | 'response_recorded' | 'context_recorded'; activeEffects: [] }
+  | { phase: 'provider_pending'; activeEffects: [{ kind: 'provider'; id: string }] }
+  | { phase: 'verification_pending'; activeEffects: [{ kind: 'verification'; id: string }] }
+  | { phase: 'question_pending'; activeEffects: [{ kind: 'question'; id: string }] }
+  | { phase: 'tools_pending'; activeEffects: Array<{ kind: 'tool'; id: string }> };
 
 export function validateExecutionState(value: unknown): asserts value is TurnExecutionState {
   if (!object(value) || Object.keys(value).sort().join() !== 'activeEffects,phase' ||
