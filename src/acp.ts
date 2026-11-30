@@ -182,6 +182,10 @@ function promptToText(blocks: ContentBlock[]): string {
 // Session state
 // ============================================================================
 
+type AcpTurnState =
+  | { status: 'idle' }
+  | { status: 'running'; controller: AbortController; done: Promise<PromptResponse['stopReason']>; cancelled: boolean };
+
 interface AcpSession {
   controls: AcpControls;
   modelOptions: {value:string;name:string}[];
@@ -197,10 +201,8 @@ interface AcpSession {
   revision: string | null;
   messages: Message[];
   runlog: RunLog;
-  /** Set by session/cancel; checked cooperatively at every loop boundary. */
-  cancelled: boolean;
-  controller?: AbortController;
-  activeTurn?: Promise<PromptResponse['stopReason']>;
+  /** Explicit turn lifecycle state; cancel() on an idle session is a no-op. */
+  turn: AcpTurnState;
 }
 
 /** Provider/model preferences for a session's project; session/new and session/load resolve them alike. */
@@ -264,7 +266,7 @@ class CalliopeAgent {
   private idleSession(id:string):AcpSession {
     const session=this.sessions.get(id);
     if(!session)throw RequestError.invalidParams({error:`unknown session: ${id}`});
-    if(session.controller)throw RequestError.invalidParams({error:'A prompt is already running in this session'});
+    if(session.turn.status==='running')throw RequestError.invalidParams({error:'A prompt is already running in this session'});
     if(readAcpControls(id).revision!==session.controls.revision)throw RequestError.invalidParams({error:'Session controls changed; load the current session before continuing.'});
     if(this.execution)new ExecutionGuard(this.execution,session.cwd).assertActive();
     return session;
@@ -366,7 +368,7 @@ class CalliopeAgent {
       revision,
       messages,
       runlog,
-      cancelled: false,
+      turn: { status: 'idle' },
       controls, modelOptions:[],
     });
     const session=this.sessions.get(sessionId)!;
@@ -386,7 +388,7 @@ class CalliopeAgent {
    */
   async loadSession(params: LoadSessionRequest, signal?:AbortSignal): Promise<LoadSessionResponse> {
     const { sessionId, cwd } = params;
-    if (this.sessions.get(sessionId)?.controller) throw RequestError.invalidParams({ error: 'A prompt is already running in this session' });
+    if (this.sessions.get(sessionId)?.turn.status === 'running') throw RequestError.invalidParams({ error: 'A prompt is already running in this session' });
     const saved = getSessionById(sessionId);
     if (!saved) throw RequestError.invalidParams({ error: `unknown session: ${sessionId}` });
     let state: ConversationState;
@@ -405,7 +407,7 @@ class CalliopeAgent {
     if(this.execution&&controls.selection)throw RequestError.invalidParams({error:'A delegated session cannot restore an independently selected model.'});
     const session: AcpSession = {
       id: sessionId, cwd, ...sessionPreferences(cwd,controls), revision: state.revision,
-      messages: state.messages, runlog: RunLog.open(sessionId), cancelled: false,
+      messages: state.messages, runlog: RunLog.open(sessionId), turn: { status: 'idle' },
       controls,modelOptions:[],
     };
     // An idle copy already open here is replaced by the saved state; a prompt sent
@@ -458,25 +460,30 @@ class CalliopeAgent {
   async prompt(params: PromptRequest): Promise<PromptResponse> {
     const session = this.idleSession(params.sessionId);
 
-    if (session.controller) throw RequestError.invalidParams({ error: 'A prompt is already running in this session' });
-    session.controller = new AbortController();
-
-    // Each prompt is a fresh turn; clear any stale cancel from a prior turn.
-    session.cancelled = false;
+    if (session.turn.status === 'running') throw RequestError.invalidParams({ error: 'A prompt is already running in this session' });
+    const controller = new AbortController();
     const text = promptToText(params.prompt);
     session.messages.push({ role: 'user', content: text });
     debug(`session/prompt: ${session.id} (${text.length} chars)`);
 
+    const done = this.runTurn(session, text, controller.signal);
+    const turn: Extract<AcpTurnState, { status: 'running' }> = {
+      status: 'running',
+      controller,
+      done,
+      cancelled: false,
+    };
+    session.turn = turn;
+
     try {
-      session.activeTurn = this.runTurn(session, text);
-      const stopReason = await session.activeTurn;
+      const stopReason = await done;
       return { stopReason };
     } catch (error) {
-      if (!(error instanceof SessionRecoveryError) && (session.cancelled || isCancellation(error))) return { stopReason: 'cancelled' };
+      if (!(error instanceof SessionRecoveryError) && (turn.cancelled || isCancellation(error))) return { stopReason: 'cancelled' };
       throw RequestError.internalError({ error: errMessage(error) });
     } finally {
       try { await session.runlog.flush(); }
-      finally { session.controller = undefined; session.activeTurn = undefined; }
+      finally { session.turn = { status: 'idle' }; }
     }
   }
 
@@ -484,16 +491,16 @@ class CalliopeAgent {
 
   async cancel(params: CancelNotification): Promise<void> {
     const session = this.sessions.get(params.sessionId);
-    if (session) {
-      session.cancelled = true;
-      session.controller?.abort();
+    if (session && session.turn.status === 'running') {
+      session.turn.cancelled = true;
+      session.turn.controller.abort();
       debug(`session/cancel: ${params.sessionId}`);
     }
   }
 
   // ---- The agent loop (ACP-flavoured mirror of the headless loop) --------
 
-  private async runTurn(session: AcpSession, prompt: string): Promise<PromptResponse['stopReason']> {
+  private async runTurn(session: AcpSession, prompt: string, signal: AbortSignal): Promise<PromptResponse['stopReason']> {
     const messages = { current: session.messages };
     const controlRevision=session.controls.revision;
     const assertControls=()=>{
@@ -508,7 +515,7 @@ class CalliopeAgent {
         execution: this.execution,
         onSafetyBranch: async () => {
           const { branchSession } = await import('./session-management/index.js');
-          const branch = await branchSession(session.id, { kind: 'safety', signal: session.controller?.signal, runlog: session.runlog });
+          const branch = await branchSession(session.id, { kind: 'safety', signal, runlog: session.runlog });
           await this.emit(session.id, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `Recovery conversation branch: ${branch.session.id}\n` } });
         },
         onCheckpoint: (history, status) => {
@@ -518,14 +525,14 @@ class CalliopeAgent {
         },
         sessionId: session.id, cwd: session.cwd, provider: session.provider,
         get mode(){assertControls();return session.controls.mode;},
-        model: session.model || undefined, prompt, messages, signal: session.controller?.signal,
+        model: session.model || undefined, prompt, messages, signal,
         preferenceSources: session.preference.sources,
         runlog: session.runlog, maxIterations: resolveIterationLimit(config.get('maxIterations')),
         confirmation: 'mutating', approvals: this.approvals, tools: () => TOOLS, toolOptions: { fs: this.clientFsDelegate(session.id) },
         prepare: async request => { assertControls();streamedChars = 0; return request; },
         approve: (call, decision) => this.requestPermission(session, call, decision.request?.reusable ?? false),
         onToken: token => {
-          if (!token || session.cancelled) return;
+          if (!token || (session.turn.status === 'running' && session.turn.cancelled)) return;
           streamedChars += token.length;
           void this.emit(session.id, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: token } });
         },
@@ -579,6 +586,7 @@ class CalliopeAgent {
    * not support the permission request at all.
    */
   private async requestPermission(session: AcpSession, toolCall: ToolCall, reusable: boolean): Promise<ApprovalChoice> {
+    const signal = session.turn.status === 'running' ? session.turn.controller.signal : undefined;
     try {
       const res = await cancellable(this.conn.request(methods.client.session.requestPermission, {
         sessionId: session.id,
@@ -593,13 +601,13 @@ class CalliopeAgent {
           ...(reusable ? [{ optionId: 'allow_always', name: 'Allow this exact operation for this session', kind: 'allow_always' as const }] : []),
           { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
         ],
-      }), session.controller?.signal);
+      }), signal);
       const outcome = res.outcome;
       if (outcome.outcome === 'cancelled') return 'cancelled';
       if (outcome.outcome === 'selected') return outcome.optionId === 'allow' ? 'allow' : outcome.optionId === 'allow_always' && reusable ? 'allow_session' : 'reject';
       return 'reject';
     } catch (err) {
-      if (session.cancelled || isCancellation(err)) return 'cancelled';
+      if ((session.turn.status === 'running' && session.turn.cancelled) || isCancellation(err)) return 'cancelled';
       // Client can't handle permission requests: non-interactive default is to
       // deny anything that needed asking (read-only tools never reach here).
       log(
@@ -661,8 +669,11 @@ class CalliopeAgent {
   /** Close every session's audit log (best-effort) on shutdown. */
   async shutdown(): Promise<void> {
     for (const session of this.sessions.values()) {
-      if (session.controller) { session.cancelled = true; session.controller.abort(); }
-      await session.activeTurn?.catch(() => {});
+      if (session.turn.status === 'running') {
+        session.turn.cancelled = true;
+        session.turn.controller.abort();
+        await session.turn.done.catch(() => {});
+      }
       await session.runlog.close();
     }
   }

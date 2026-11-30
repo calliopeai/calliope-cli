@@ -30,6 +30,86 @@ import { ToolActivity } from './tool-activity.js';
 
 type ProcPhase = 'idle' | 'thinking' | 'streaming' | 'done';
 
+/** Prefix used on synthetic collapsed tool-burst summary messages. */
+export const TOOL_BURST_PREFIX = '▸ ';
+
+/**
+ * Determine whether a tool UIMessage represents an error/failure.
+ * Matches MessageItem's authoritative `isError` flag + conservative leading-marker fallback.
+ */
+export function isToolMessageError(msg: UIMessage): boolean {
+  if (msg.toolOutput?.record.isError) return true;
+  if (msg.isError !== undefined) return Boolean(msg.isError);
+  const firstLine = msg.content.split('\n', 1)[0] ?? '';
+  return /^(error[:!]|✗|🛑)/i.test(firstLine.trimStart());
+}
+
+/**
+ * Extract a concise tool name from a tool UIMessage for burst summaries.
+ */
+export function extractToolName(msg: UIMessage): string {
+  if (msg.toolOutput?.record.tool) return msg.toolOutput.record.tool;
+  const callMatch = /^⚡\s*([\w.-]+)\s*:/.exec(msg.content);
+  if (callMatch) return callMatch[1]!;
+  if (msg.content.startsWith('DIFF:')) return 'write_file';
+  const prefixMatch = /^([\w.-]+)\s*:/.exec(msg.content);
+  if (prefixMatch) return prefixMatch[1]!;
+  return 'tool';
+}
+
+const MAX_BURST_NAMES = 6;
+
+/**
+ * Format a run of completed tool messages into a crisp 1-line summary
+ * (e.g. `Tools (3): read_file · grep · shell`).
+ */
+export function summarizeToolBurst(messages: UIMessage[]): string {
+  const names = messages.map(extractToolName);
+  const shown = names.slice(0, MAX_BURST_NAMES);
+  const extra = names.length - shown.length;
+  const list = extra > 0 ? `${shown.join(' · ')} · +${extra} more` : shown.join(' · ');
+  return `Tools (${messages.length}): ${list}`;
+}
+
+/**
+ * Collapse runs of 2+ consecutive non-error completed `tool` messages into a
+ * single 1-line summary pill when `expanded` is false, while preserving single
+ * tool messages and error tool messages individually.
+ */
+export function groupTranscriptMessages(messages: UIMessage[], expanded = false): UIMessage[] {
+  if (expanded || messages.length < 2) return messages;
+
+  const grouped: UIMessage[] = [];
+  let burst: UIMessage[] = [];
+
+  const flushBurst = () => {
+    if (burst.length === 0) return;
+    if (burst.length === 1) {
+      grouped.push(burst[0]!);
+    } else {
+      grouped.push({
+        id: `tool-burst:${burst[0]!.id}:${burst.length}`,
+        type: 'tool',
+        content: `${TOOL_BURST_PREFIX}${summarizeToolBurst(burst)}`,
+        isError: false,
+      });
+    }
+    burst = [];
+  };
+
+  for (const msg of messages) {
+    if (msg.type === 'tool' && !isToolMessageError(msg)) {
+      burst.push(msg);
+    } else {
+      flushBurst();
+      grouped.push(msg);
+    }
+  }
+  flushBurst();
+
+  return grouped;
+}
+
 export interface TranscriptRegionProps {
   messages: UIMessage[];
   collapseSettings: CollapseSettings;
@@ -115,11 +195,18 @@ function TranscriptRegionInner({
     </>
   );
 
+  // Collapse runs of 2+ consecutive completed tool messages when collapseTools is enabled.
+  // When collapseTools is false (default), returns `messages` directly (same reference).
+  const displayMessages = useMemo(
+    () => groupTranscriptMessages(messages, !collapseSettings.collapseTools),
+    [messages, collapseSettings.collapseTools],
+  );
+
   return (
     <>
       {/* Completed history (write-once), then the live processing indicator and
           streaming response. `key={clearCount}` remounts Static on clear/reset. */}
-      <StaticScrollback key={clearCount} messages={messages} collapseSettings={collapseSettings} />
+      <StaticScrollback key={clearCount} messages={displayMessages} collapseSettings={collapseSettings} />
       {ProcessingBox}
       {StreamingResponseBox}
 

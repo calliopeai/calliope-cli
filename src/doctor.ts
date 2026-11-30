@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as config from './config.js';
 import { googleAdcSelected } from './auth/google.js';
+import { diagnoseProviderQuotas, formatQuotaReport } from './usage/quota.js';
 import { getAvailableModels } from './model-detection.js';
 import { HealthStore, providerTarget, summarizeHealth, healthOutcome, healthFailure, healthRemediation,
   type HealthProvider, type HealthSettings, type HealthSnapshot, type HealthTarget } from './health/index.js';
@@ -266,6 +267,14 @@ export async function runDoctor(args: string[], options: DoctorOptions = {}): Pr
     const report = diagnoseProjectReadiness(process.cwd());
     process.stdout.write((json ? JSON.stringify(report) : formatProjectReadiness(report)) + '\n');
     return report.ready ? 0 : 1;
+  }
+  if (args[0] === 'usage' || args[0] === 'quota') {
+    const json = args.includes('--json');
+    const probe = args.includes('--probe');
+    const report = await diagnoseProviderQuotas({ probe, signal: options.signal, healthStore: options.store });
+    process.stdout.write((json ? JSON.stringify(report) : formatQuotaReport(report)) + '\n');
+    const anyDepleted = report.providers.some(p => p.status === 'depleted');
+    return anyDepleted ? 1 : 0;
   }
   const result = await diagnoseProviders(args, options);
   process.stdout.write((args.includes('--json') ? JSON.stringify(result.report) : formatDoctor(result.report)) + '\n');

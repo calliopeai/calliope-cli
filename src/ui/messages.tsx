@@ -130,6 +130,16 @@ function MessageItemInner({ msg, collapse }: { msg: UIMessage; collapse?: Collap
     }
 
     case 'tool': {
+      // Compact 1-line tool-burst summary pill produced by groupTranscriptMessages
+      if (msg.content.startsWith('▸ Tools (')) {
+        return (
+          <Box>
+            <Text color={accentColor}>▸ </Text>
+            <Text color={dimColor}>{msg.content.slice(2)}</Text>
+          </Box>
+        );
+      }
+
       if (msg.toolOutput) {
         const { record, saved, retainedLines } = msg.toolOutput;
         const lines = msg.content.split('\n'), limit = collapse?.collapseTools ? 1 : 5;

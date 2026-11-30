@@ -182,3 +182,164 @@ export function getSmartCommandSuggestions(ctx: CommandSuggestionContext): strin
 
   return suggestions.slice(0, 6);
 }
+
+// ============================================================================
+// @file Fuzzy Mention Autocomplete
+// ============================================================================
+
+const WORKSPACE_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'coverage',
+  '.next',
+  '.venv',
+  '.claude',
+]);
+
+const MAX_WORKSPACE_FILES = 2000;
+const WORKSPACE_CACHE_TTL_MS = 5000;
+
+interface WorkspaceFileCacheEntry {
+  files: string[];
+  expiresAt: number;
+}
+
+const workspaceFileCache = new Map<string, WorkspaceFileCacheEntry>();
+
+/** Clear the per-cwd workspace file mention cache (primarily for tests). */
+export function clearWorkspaceFileCache(): void {
+  workspaceFileCache.clear();
+}
+
+function scanWorkspaceFiles(cwd: string): string[] {
+  const now = Date.now();
+  const cached = workspaceFileCache.get(cwd);
+  if (cached && now < cached.expiresAt) {
+    return cached.files;
+  }
+
+  const files: string[] = [];
+  const queue: string[] = [''];
+
+  while (queue.length > 0 && files.length < MAX_WORKSPACE_FILES) {
+    const relDir = queue.shift()!;
+    const absDir = relDir ? path.join(cwd, relDir) : cwd;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (files.length >= MAX_WORKSPACE_FILES) break;
+      const name = entry.name;
+      if (entry.isDirectory()) {
+        if (WORKSPACE_SKIP_DIRS.has(name)) continue;
+        queue.push(relDir ? `${relDir}/${name}` : name);
+      } else if (entry.isFile()) {
+        files.push(relDir ? `${relDir}/${name}` : name);
+      }
+    }
+  }
+
+  workspaceFileCache.set(cwd, {
+    files,
+    expiresAt: now + WORKSPACE_CACHE_TTL_MS,
+  });
+
+  return files;
+}
+
+/**
+ * Extract an active `@query` mention token at the end of `input`.
+ * Must be preceded by start-of-string or whitespace (so emails like
+ * `user@example.com` are ignored).
+ */
+export function extractAtMention(input: string): { start: number; query: string } | null {
+  if (!input || !input.includes('@')) return null;
+  const match = /(?:^|\s)(@[^\s@]*)$/.exec(input);
+  if (!match) return null;
+  const token = match[1]!;
+  const start = match.index + match[0].length - token.length;
+  return { start, query: token.slice(1) };
+}
+
+/**
+ * Check if `query` is a case-insensitive subsequence of `target`, returning a
+ * lower score for tighter / boundary-aligned matches, or -1 if no match.
+ */
+function fuzzySubsequenceScore(query: string, target: string): number {
+  let qi = 0;
+  let boundaryHits = 0;
+  let firstMatch = -1;
+  let lastMatch = -1;
+
+  for (let ti = 0; ti < target.length && qi < query.length; ti++) {
+    if (target[ti] === query[qi]) {
+      if (firstMatch === -1) firstMatch = ti;
+      if (ti === 0 || target[ti - 1] === '/' || target[ti - 1] === '-' || target[ti - 1] === '_' || target[ti - 1] === '.') {
+        boundaryHits++;
+      }
+      lastMatch = ti;
+      qi++;
+    }
+  }
+
+  if (qi < query.length) return -1;
+  const span = lastMatch - firstMatch;
+  return span - boundaryHits * 4;
+}
+
+/**
+ * Return workspace file mentions matching `query`, prefixed with `@`
+ * (e.g. `@src/ui/boot-splash.ts`). Ranked:
+ *  0. Exact basename match
+ *  1. Basename prefix match
+ *  2. Basename substring match
+ *  3. Full-path substring match
+ *  4. Path-segment / subsequence fuzzy match
+ */
+export function getWorkspaceFileMentions(query: string, cwd: string, limit = 8): string[] {
+  if (limit <= 0) return [];
+  const files = scanWorkspaceFiles(cwd);
+  const q = query.trim().toLowerCase();
+
+  if (!q) {
+    return files.slice(0, limit).map(f => `@${f}`);
+  }
+
+  const scored: Array<{ file: string; tier: number; subScore: number }> = [];
+
+  for (const file of files) {
+    const lowerPath = file.toLowerCase();
+    const slashIdx = lowerPath.lastIndexOf('/');
+    const base = slashIdx === -1 ? lowerPath : lowerPath.slice(slashIdx + 1);
+
+    if (base === q) {
+      scored.push({ file, tier: 0, subScore: 0 });
+    } else if (base.startsWith(q)) {
+      scored.push({ file, tier: 1, subScore: base.length - q.length });
+    } else if (base.includes(q)) {
+      scored.push({ file, tier: 2, subScore: base.indexOf(q) });
+    } else if (lowerPath.includes(q)) {
+      scored.push({ file, tier: 3, subScore: lowerPath.indexOf(q) });
+    } else {
+      const fScore = fuzzySubsequenceScore(q, lowerPath);
+      if (fScore !== -1) {
+        scored.push({ file, tier: 4, subScore: fScore });
+      }
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.subScore !== b.subScore) return a.subScore - b.subScore;
+    if (a.file.length !== b.file.length) return a.file.length - b.file.length;
+    return a.file.localeCompare(b.file);
+  });
+
+  return scored.slice(0, limit).map(item => `@${item.file}`);
+}

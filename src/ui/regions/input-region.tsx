@@ -12,9 +12,11 @@
  */
 
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import { useInput } from 'ink';
 import * as fs from 'fs';
 import type { Mode } from '../../types.js';
 import { ChatInput } from '../chat-input.js';
+import { extractAtMention, getWorkspaceFileMentions, PATH_COMMANDS } from '../completions.js';
 import { probeRender } from './render-probe.js';
 
 export interface InputRegionProps {
@@ -83,11 +85,59 @@ function InputRegionInner(props: InputRegionProps) {
   // repaints locally; bumping inputVersion is reserved for external updates).
   const handleInputChange = useCallback((newValue: string) => {
     inputRef.current = newValue;
-    if (!newValue || !newValue.startsWith('/')) {
+    const mention = extractAtMention(newValue);
+    if (mention) {
+      const matches = getWorkspaceFileMentions(mention.query, cwd);
+      setSuggestions(matches);
+    } else if (!newValue || !newValue.startsWith('/')) {
       setSuggestions(prev => prev.length > 0 ? [] : prev);
     }
     setHistoryIndex(prev => prev === -1 ? prev : -1);
-  }, []);
+  }, [cwd]);
+
+  // Tab completion for active `@file` workspace mentions.
+  // Non-Tab keystrokes return immediately without touching state so keystroke
+  // latency and render isolation are unaffected.
+  useInput((_input, key) => {
+    if (!key.tab || key.shift || disabled || isProcessing) return;
+    const currentValue = inputRef.current;
+    const firstWord = currentValue.split(/\s+/)[0]?.toLowerCase() ?? '';
+    if (PATH_COMMANDS.includes(firstWord)) return;
+
+    const mention = extractAtMention(currentValue);
+    if (!mention) return;
+
+    const matches = getWorkspaceFileMentions(mention.query, cwd);
+    if (matches.length === 0) {
+      setSuggestions(prev => prev.length > 0 ? [] : prev);
+      return;
+    }
+
+    const prefix = currentValue.slice(0, mention.start);
+    if (matches.length === 1) {
+      setInputValue(`${prefix}${matches[0]} `);
+      setSuggestions([]);
+      return;
+    }
+
+    // If all matches share a common prefix strictly longer than `@query`,
+    // expand to that prefix and keep suggestions visible; otherwise complete
+    // the top-ranked fuzzy match directly.
+    const typedToken = `@${mention.query}`;
+    let commonPrefix = matches[0]!;
+    for (const m of matches) {
+      while (commonPrefix.length > 0 && !m.startsWith(commonPrefix)) {
+        commonPrefix = commonPrefix.slice(0, -1);
+      }
+    }
+    if (commonPrefix.length > typedToken.length && commonPrefix.startsWith(typedToken)) {
+      setInputValue(`${prefix}${commonPrefix}`);
+      setSuggestions(matches);
+    } else {
+      setInputValue(`${prefix}${matches[0]} `);
+      setSuggestions([]);
+    }
+  }, { isActive: !disabled && !isProcessing });
 
   // Navigate input history
   const navigateHistory = useCallback((direction: 'up' | 'down') => {
@@ -132,6 +182,7 @@ function InputRegionInner(props: InputRegionProps) {
     const trimmed = value.trim();
     if (!trimmed) return;
     addToHistory(trimmed);
+    setSuggestions(prev => prev.length > 0 ? [] : prev);
     setInputValue('');
     onSubmitMessage(trimmed);
   }, [addToHistory, setInputValue, onSubmitMessage]);
