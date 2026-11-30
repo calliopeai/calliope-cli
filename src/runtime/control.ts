@@ -33,6 +33,15 @@ type Pause = { id: string; paused: Pending<ControlReceipt>; receipt?: ControlRec
   resume?: Pending<ControlReceipt> };
 type Steering = { intent: SteeringIntent; result: Pending<ControlReceipt>; applied: boolean };
 
+export type ControlPhase = 'running' | 'pausing' | 'paused' | 'resuming' | 'stopped';
+
+type ControlLifecycle =
+  | { readonly phase: 'running'; readonly pendingPause?: Pause }
+  | { readonly phase: 'pausing'; readonly pause: Pause }
+  | { readonly phase: 'paused'; readonly pause: Pause }
+  | { readonly phase: 'resuming'; readonly pause: Pause; readonly resume: Pending<ControlReceipt> }
+  | { readonly phase: 'stopped'; readonly pause?: Pause };
+
 export interface ControlBoundary {
   sessionId: string;
   signal?: AbortSignal;
@@ -46,8 +55,7 @@ export interface ControlBoundary {
 export class RuntimeControl {
   #sessionId?: string;
   #checkpoint?: ControlCheckpoint;
-  #phase: 'running' | 'pausing' | 'paused' | 'stopped' = 'running';
-  #pause?: Pause;
+  #lifecycle: ControlLifecycle = { phase: 'running' };
   #pauses = new Map<string, Pause>();
   #steering = new Map<string, Steering>();
   #changes = new Set<() => void>();
@@ -62,9 +70,9 @@ export class RuntimeControl {
     catch { throw new Error('Retained control history is invalid; the original session remains held.'); }
     const control = new RuntimeControl();
     control.#sessionId = saved.sessionId;
-    control.#phase = saved.phase;
     control.#restoredIdentity = controlRecoveryIdentity(saved);
     control.observe(saved.checkpoint);
+    let openPause: Pause | undefined;
     for (const item of saved.pauses) {
       const entry: Pause = { id: item.paused.requestId, paused: pending<ControlReceipt>(),
         receipt: Object.freeze({ ...item.paused }) };
@@ -72,9 +80,12 @@ export class RuntimeControl {
       if (item.resumed) {
         entry.resume = pending<ControlReceipt>();
         entry.resume.resolve(Object.freeze({ ...item.resumed }));
-      } else control.#pause = entry;
+      } else openPause = entry;
       control.#pauses.set(entry.id, entry);
     }
+    control.#lifecycle = saved.phase === 'paused'
+      ? { phase: 'paused', pause: openPause! }
+      : { phase: 'running' };
     for (const item of saved.steering) {
       const result = pending<ControlReceipt>();
       result.resolve(Object.freeze({ ...item.receipt }));
@@ -86,14 +97,14 @@ export class RuntimeControl {
   /** @internal Bind the original host snapshot before consuming a recovery invocation. */
   assertRestoration(value: ControlRecoveryState): void {
     validateControlRecovery(value);
-    if (this.#bound || this.#phase === 'stopped' || this.#sessionId !== value.sessionId ||
+    if (this.#bound || this.#lifecycle.phase === 'stopped' || this.#sessionId !== value.sessionId ||
         this.#checkpoint?.revision !== value.checkpoint.revision || this.#checkpoint?.checksum !== value.checkpoint.checksum ||
         this.#restoredIdentity !== controlRecoveryIdentity(value))
       throw new Error('Recovery requires the exact unbound original control history.');
   }
 
   get state() {
-    return Object.freeze({ phase: this.#phase, sessionId: this.#sessionId,
+    return Object.freeze({ phase: this.#lifecycle.phase, sessionId: this.#sessionId,
       checkpoint: this.#checkpoint && Object.freeze({ ...this.#checkpoint }) });
   }
 
@@ -101,11 +112,16 @@ export class RuntimeControl {
     identifier(requestId);
     const previous = this.#pauses.get(requestId);
     if (previous) return previous.paused.promise;
-    if (this.#phase === 'stopped' || this.#pause || this.#steering.has(requestId)
+    if (this.#lifecycle.phase !== 'running' || this.#lifecycle.pendingPause
+        || (this.#restoredIdentity !== undefined && !this.#bound)
+        || this.#steering.has(requestId)
         || this.#pauses.size + this.#steering.size >= 128)
       throw new Error('This turn cannot accept another pause request.');
     const entry: Pause = { id: requestId, paused: pending<ControlReceipt>() };
-    this.#pauses.set(requestId, entry); this.#pause = entry; this.#phase = 'pausing';
+    this.#pauses.set(requestId, entry);
+    this.#lifecycle = this.#bound
+      ? { phase: 'pausing', pause: entry }
+      : { phase: 'running', pendingPause: entry };
     this.#changed();
     return entry.paused.promise;
   }
@@ -116,9 +132,10 @@ export class RuntimeControl {
         || receipt.revision !== entry.receipt.revision || receipt.checksum !== entry.receipt.checksum)
       throw new Error('Resume requires the exact paused conversation receipt.');
     if (entry.resume) return entry.resume.promise;
-    if (this.#phase !== 'paused' || this.#pause !== entry)
+    if (this.#lifecycle.phase !== 'paused' || this.#lifecycle.pause !== entry)
       throw new Error('This pause is no longer resumable.');
     entry.resume = pending<ControlReceipt>();
+    this.#lifecycle = { phase: 'resuming', pause: entry, resume: entry.resume };
     this.#changed();
     return entry.resume.promise;
   }
@@ -132,7 +149,7 @@ export class RuntimeControl {
         throw new Error('The steering request ID already belongs to a different intent.');
       return previous.result.promise;
     }
-    if (!this.#bound || this.#phase === 'stopped' || this.#pauses.has(intent.requestId)
+    if (!this.#bound || this.#lifecycle.phase === 'stopped' || this.#pauses.has(intent.requestId)
         || intent.sessionId !== this.#sessionId
         || intent.revision !== this.#checkpoint?.revision || typeof intent.text !== 'string'
         || !intent.text.trim() || intent.text.includes('\0') || Buffer.byteLength(intent.text, 'utf8') > 16 * 1024
@@ -146,9 +163,12 @@ export class RuntimeControl {
 
   /** @internal Called once by the canonical runtime, never by a host adapter. */
   bind(sessionId: string): void {
-    if (this.#bound || this.#phase === 'stopped' || this.#sessionId !== undefined && this.#sessionId !== sessionId)
+    if (this.#bound || this.#lifecycle.phase === 'stopped' || this.#sessionId !== undefined && this.#sessionId !== sessionId)
       throw new Error('Control is already bound to a turn or belongs to another session.');
     this.#bound = true; this.#sessionId = sessionId;
+    if (this.#lifecycle.phase === 'running' && this.#lifecycle.pendingPause) {
+      this.#lifecycle = { phase: 'pausing', pause: this.#lifecycle.pendingPause };
+    }
   }
 
   /** @internal The existing conversation writer supplies this proof. */
@@ -183,25 +203,32 @@ export class RuntimeControl {
     return receipt;
   }
 
+  #isStopped(): boolean { return this.#lifecycle.phase === 'stopped'; }
+
   /** @internal Only enter when all active work has settled or is explicitly parked. */
   async boundary(boundary: ControlBoundary, allowSteering: boolean): Promise<void> {
     throwIfCancelled(boundary.signal);
-    if (!this.#bound || boundary.sessionId !== this.#sessionId || this.#phase === 'stopped')
+    if (!this.#bound || boundary.sessionId !== this.#sessionId || this.#isStopped())
       throw new Error('Control boundary does not belong to this active turn.');
-    const pause = this.#pause;
-    if (pause) {
-      if (!pause.receipt) {
-        pause.receipt = await this.#receipt('paused', pause.id, boundary);
-        this.#phase = 'paused'; pause.paused.resolve(pause.receipt);
-      }
-      while (!pause.resume) {
-        if (this.state.phase === 'stopped') throw new Error('Turn control has stopped.');
-        await this.#change(this.#version, boundary.signal);
-      }
+    if (this.#lifecycle.phase === 'pausing') {
+      const { pause } = this.#lifecycle;
+      pause.receipt = await this.#receipt('paused', pause.id, boundary);
+      if (this.#isStopped()) throw new Error('Turn control has stopped.');
+      this.#lifecycle = { phase: 'paused', pause };
+      pause.paused.resolve(pause.receipt);
+    }
+    while (this.#lifecycle.phase === 'paused') {
+      await this.#change(this.#version, boundary.signal);
+    }
+    if (this.#isStopped()) throw new Error('Turn control has stopped.');
+    if (this.#lifecycle.phase === 'resuming') {
+      const { pause, resume } = this.#lifecycle;
       await boundary.validate();
       throwIfCancelled(boundary.signal);
       const receipt = await this.#receipt('resumed', pause.id, boundary);
-      this.#phase = 'running'; this.#pause = undefined; pause.resume.resolve(receipt);
+      if (this.#isStopped()) throw new Error('Turn control has stopped.');
+      this.#lifecycle = { phase: 'running' };
+      resume.resolve(receipt);
     }
     if (allowSteering) for (const entry of this.#steering.values()) {
       if (entry.applied) continue;
@@ -244,8 +271,11 @@ export class RuntimeControl {
 
   /** @internal End the same turn; pending controls never become new dispatches. */
   stop(error: unknown): void {
-    this.#phase = 'stopped';
-    this.#pause?.paused.reject(error); this.#pause?.resume?.reject(error);
+    const activePause = this.#lifecycle.phase === 'running'
+      ? this.#lifecycle.pendingPause
+      : this.#lifecycle.pause;
+    this.#lifecycle = { phase: 'stopped', pause: activePause };
+    activePause?.paused.reject(error); activePause?.resume?.reject(error);
     for (const entry of this.#steering.values()) if (!entry.applied) entry.result.reject(error);
     this.#changed();
   }

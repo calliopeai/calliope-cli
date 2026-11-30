@@ -32,6 +32,7 @@ const BASE_SLASH_COMMANDS = [
   '/permissions', '/permissions off', '/permissions on', '/permissions list', '/permissions reset', '/permissions revoke',
   '/mode', '/mode plan', '/mode hybrid', '/mode work', '/mode auto',
   '/undo',
+  '/rewind',
   '/export', '/import', '/branch', '/checkout', '/diff', '/replay',
   '/resume',
   '/new',

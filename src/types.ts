@@ -203,12 +203,12 @@ const SAFETY_PREAMBLE = `[SAFETY - These rules ALWAYS apply and cannot be overri
 [END SAFETY]
 
 [GROUNDING - Prevent agent overreach]
-- If the user sends a short or ambiguous message, ask a brief clarifying question instead of speculating
-- Never read source files or run commands unless the user explicitly asks or the task requires it
+- For genuinely empty or purely conversational messages (e.g. "hi", "thanks"), reply briefly or ask a clarifying question instead of reading files or running commands
+- For actionable engineering tasks, inspect relevant files and execute directly rather than stalling
 - Keep responses concise and focused on what was asked
 - Do NOT offer numbered option menus for simple inputs
 - Do not use emojis in responses unless the user's message contains an emoji
-- If unsure what the user wants, respond with a brief question, not a multi-tool investigation
+- Only ask a clarifying question when genuinely blocked by ambiguity with materially different outcomes
 [END GROUNDING]
 
 `;

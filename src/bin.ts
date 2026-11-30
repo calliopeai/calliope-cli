@@ -170,16 +170,19 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Handle --help / -h (supports progressive `calliope <command> --help` and `calliope help <command>`)
+  if (args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
+    const topic = args[0] === 'help'
+      ? args[1]
+      : args.find(a => !a.startsWith('-'));
+    printHelp(topic);
+    process.exit(0);
+  }
+
   if (args[0] === 'auth') {
     const controller = new AbortController(); headlessCancellation = controller;
     try { await (await import('./auth/cli.js')).runAuthCommand(args.slice(1), controller.signal); return completeCommand(0); }
     catch (error) { console.error(error instanceof Error ? error.message : 'Authentication failed.'); return completeCommand(controller.signal.aborted ? 130 : 1); }
-  }
-
-  // Handle --help
-  if (args.includes('--help') || args.includes('-h')) {
-    printHelp();
-    process.exit(0);
   }
 
   // Handle --version
@@ -479,12 +482,145 @@ async function startCLI(options: { skipPermissions?: boolean } = {}): Promise<vo
   }
 }
 
-export function printHelp(): void {
+const SUBCOMMAND_HELP: Record<string, string> = {
+  auth: `
+${bold('calliope auth')} - Manage provider sign-in and credentials
+
+${bold('USAGE')}
+  calliope auth google adc|login [--project <id>] [--location <region>] [--no-browser] [--reuse]
+  calliope auth google status | api-key | logout [--revoke]
+  calliope auth chatgpt login [client-id] | status | use <client-id> | logout | api-key | fallback
+
+${bold('EXAMPLES')}
+  calliope auth google adc --project my-gcp-project
+  calliope auth google adc --reuse --location global
+  calliope auth google status
+  calliope auth chatgpt login
+`,
+  doctor: `
+${bold('calliope doctor')} - Local provider health and project readiness diagnostics
+
+${bold('USAGE')}
+  calliope doctor [providers|provider <name>] [--json] [--probe] [--timeout-ms <100..60000>]
+  calliope doctor project [--json]        Inspect current workspace readiness (git, env, config, sandbox)
+  calliope doctor readiness [--json]      Alias for 'doctor project'
+  calliope doctor provider <name> --reset Reset recorded provider health history
+  calliope doctor --export <file>         Export local health history
+  calliope doctor --import <file>         Import local health history
+
+${bold('EXAMPLES')}
+  calliope doctor project
+  calliope doctor --probe
+  calliope doctor provider google --probe --json
+`,
+  orchestrate: `
+${bold('calliope orchestrate')} - Propose, review, and supervise bounded multi-agent goals
+
+${bold('USAGE')}
+  calliope orchestrate <goal> [--tokens N] [--cost USD] [--json]
+  calliope orchestrate <goal> --supervise --isolation-image sha256:ID [--principle robustness]
+    [--controller-provider NAME --controller-model ID] [--supervision-reviewer-provider NAME --supervision-reviewer-model ID]
+  calliope orchestrate approve <goal-id> <proposal-hash> [--allow-mutations] [--json]
+  calliope orchestrate status|proposal|replay|resume|cancel <goal-id> [--json]
+  calliope orchestrate revise <goal-id> <plan.json> [--json]
+`,
+  run: `
+${bold('calliope run')} - Validate, prepare, and execute reviewed orchestration task graphs
+
+${bold('USAGE')}
+  calliope run <plan> --dry-run [--json]
+  calliope run prepare <plan> [--json]
+  calliope run <plan> [--allow-mutations] [--json]
+  calliope run execute|resume <id> [--allow-mutations] [--json]
+  calliope run retry|accept <id> <task> [--json]
+  calliope run status|approve|cancel <id> [--json]
+`,
+  agents: `
+${bold('calliope agents')} - Inspect and control bounded subagents in a run
+
+${bold('USAGE')}
+  calliope agents --tree [--run <id>] [--json]
+  calliope agents stop|retry <agent> --run <id> [--json]
+  calliope agents spawn <children.json> --run <id> [--approve <hash>] [--json]
+  calliope agents spawn --resume <hash> --run <id> [--json]
+`,
+  brain: `
+${bold('calliope brain')} - Local Project Brain knowledge store
+
+${bold('USAGE')}
+  calliope brain init|ingest|search|entity|neighbors|path|export [--json]
+`,
+  migration: `
+${bold('calliope migration')} - Pinned migration inventory, verification, and assessment
+
+${bold('USAGE')}
+  calliope migration inventory --repository <root> --revision <commit> [--json]
+  calliope migration review-verification|verify --plan <file> [--repository <root> --approve <digest>] [--json]
+  calliope migration assess --request <file> --repository <root> [--json]
+`,
+  improve: `
+${bold('calliope improve')} - Inspect or run bounded self-improvement proposals
+
+${bold('USAGE')}
+  calliope improve capabilities|history|propose|run|rollback [--run <id>] [--json]
+`,
+  session: `
+${bold('calliope session')} - Manage private session history without inference
+
+${bold('USAGE')}
+  calliope session <action> [args] [--json]
+`,
+  judge: `
+${bold('calliope judge')} - Typed judgments and pre-tool policy evaluation
+
+${bold('USAGE')}
+  calliope judge --request <file|-> [--provider <name>|typesafe] [--model <id>] [--json]
+  calliope judge --policy <rules.json>
+`,
+  permissions: `
+${bold('calliope permissions')} - Inspect or revoke saved approval grants
+
+${bold('USAGE')}
+  calliope permissions [list|reset|revoke <id>] [--json]
+`,
+  replay: `
+${bold('calliope replay')} - Render an audit run-log trace
+
+${bold('USAGE')}
+  calliope replay <path|sessionId> [--json]
+`,
+  cost: `
+${bold('calliope cost')} - Report spend and tool usage from run logs
+
+${bold('USAGE')}
+  calliope cost [sessionId] [--json] [--dir <path>]
+`,
+  attach: `
+${bold('calliope attach')} - Follow an agent host session and answer tool approvals
+
+${bold('USAGE')}
+  calliope attach (--url <ws-url> | --hub <url> --user <name>) [session-uri] [--read-only] [--once]
+`,
+  acp: `
+${bold('calliope acp')} - Run Calliope as an Agent Client Protocol (ACP) server over stdio
+
+${bold('USAGE')}
+  calliope acp
+`,
+};
+
+export function printHelp(topic?: string): void {
+  const key = topic?.trim().toLowerCase();
+  if (key && SUBCOMMAND_HELP[key]) {
+    console.log(SUBCOMMAND_HELP[key]);
+    return;
+  }
   console.log(`
 ${bold('calliope')} - Multi-model AI agent CLI
 
 ${bold('USAGE')}
   calliope [options] [prompt]
+  calliope help <command> | calliope <command> --help   Focused help for a subcommand
   calliope auth chatgpt login [client-id] | status | use <client-id> | logout | api-key
   calliope auth google adc|login [--project <id>] [--location <region>] [--no-browser] [--reuse] | status | api-key | logout [--revoke]
   calliope permissions [list|reset|revoke <id>] [--json]   Inspect/revoke approvals

@@ -131,7 +131,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'create_plan',
-    description: 'Create a structured execution plan for a complex task. Use this when a task requires multiple steps. The plan will be shown to the user for approval before execution begins. Available in all modes including plan mode.',
+    description: 'Create a structured execution plan. Use this in plan mode or when the user explicitly asks for a plan before execution.',
     parameters: {
       type: 'object',
       properties: {

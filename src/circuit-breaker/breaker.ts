@@ -2,10 +2,11 @@
  * Circuit Breaker
  *
  * Framework-agnostic circuit breaker that monitors agent loop iterations
- * and trips on bad behavior patterns. State machine: closed → open → half-open.
+ * and trips on bad behavior patterns. State machine: closed → open → half-open → closed.
  *
  * When tripped (open), the agent loop should pause and notify the user.
- * User can resume (half-open) which runs at reduced thresholds (50%).
+ * User can resume (half-open) which runs at relaxed thresholds (1.5x) and
+ * recovers back to closed after consecutive healthy checks.
  */
 
 import type {
@@ -18,6 +19,13 @@ import type {
   IterationData,
 } from './types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG } from './defaults.js';
+
+const HALF_OPEN_RECOVERY_CHECKS = 2;
+
+type BreakerLifecycle =
+  | { readonly state: 'closed' }
+  | { readonly state: 'open' }
+  | { readonly state: 'half-open'; readonly consecutiveHealthy: number };
 
 // ============================================================================
 // Tool Call Fingerprinting
@@ -38,8 +46,8 @@ function fingerprint(toolCall: { name: string; arguments: Record<string, unknown
 export class CircuitBreaker {
   private config: CircuitBreakerConfig;
 
-  // Per-breaker state
-  private states: Map<BreakerType, BreakerState> = new Map();
+  // Per-breaker lifecycle state
+  private lifecycles: Map<BreakerType, BreakerLifecycle> = new Map();
   private tripCounts: Map<BreakerType, number> = new Map();
   private lastTripped: Map<BreakerType, Date> = new Map();
   private lastEvents: Map<BreakerType, BreakerEvent> = new Map();
@@ -81,8 +89,27 @@ export class CircuitBreaker {
     // Initialize all breakers to closed
     const types: BreakerType[] = ['repeated-failure', 'cost-runaway', 'infinite-loop', 'token-burn', 'stall', 'wall-clock'];
     for (const type of types) {
-      this.states.set(type, 'closed');
+      this.lifecycles.set(type, { state: 'closed' });
       this.tripCounts.set(type, 0);
+    }
+  }
+
+  private getState(type: BreakerType): BreakerState {
+    return this.lifecycles.get(type)?.state ?? 'closed';
+  }
+
+  private recordHalfOpenCheck(type: BreakerType, healthy: boolean): void {
+    const lifecycle = this.lifecycles.get(type);
+    if (!lifecycle || lifecycle.state !== 'half-open') return;
+    if (!healthy) {
+      this.lifecycles.set(type, { state: 'half-open', consecutiveHealthy: 0 });
+      return;
+    }
+    const consecutiveHealthy = lifecycle.consecutiveHealthy + 1;
+    if (consecutiveHealthy >= HALF_OPEN_RECOVERY_CHECKS) {
+      this.lifecycles.set(type, { state: 'closed' });
+    } else {
+      this.lifecycles.set(type, { state: 'half-open', consecutiveHealthy });
     }
   }
 
@@ -101,7 +128,7 @@ export class CircuitBreaker {
     // Update tracking state
     this.updateTracking(data);
 
-    // Check each breaker (skip if already open)
+    // Check each breaker (skip if already open, recover half-open on healthy passes)
     const checks: Array<() => BreakerCheckResult> = [
       () => this.checkRepeatedFailure(data),
       () => this.checkCostRunaway(data),
@@ -118,22 +145,26 @@ export class CircuitBreaker {
       }
     }
 
-    return { tripped: false };
+    const openBreakers: BreakerType[] = [];
+    for (const [type, lifecycle] of this.lifecycles) {
+      if (lifecycle.state === 'open') openBreakers.push(type);
+    }
+    return openBreakers.length > 0 ? { tripped: false, openBreakers } : { tripped: false };
   }
 
   /**
-   * Resume a tripped breaker (moves to half-open state with 50% thresholds).
+   * Resume a tripped breaker (moves to half-open state with 1.5x thresholds).
    */
   resume(type?: BreakerType): void {
     if (type) {
-      if (this.states.get(type) === 'open') {
-        this.states.set(type, 'half-open');
+      if (this.getState(type) === 'open') {
+        this.lifecycles.set(type, { state: 'half-open', consecutiveHealthy: 0 });
       }
     } else {
       // Resume all open breakers
-      for (const [t, state] of this.states) {
-        if (state === 'open') {
-          this.states.set(t, 'half-open');
+      for (const [t, lifecycle] of this.lifecycles) {
+        if (lifecycle.state === 'open') {
+          this.lifecycles.set(t, { state: 'half-open', consecutiveHealthy: 0 });
         }
       }
     }
@@ -144,11 +175,11 @@ export class CircuitBreaker {
    */
   reset(type?: BreakerType): void {
     if (type) {
-      this.states.set(type, 'closed');
+      this.lifecycles.set(type, { state: 'closed' });
       this.resetTrackingForBreaker(type);
     } else {
-      for (const t of this.states.keys()) {
-        this.states.set(t, 'closed');
+      for (const t of this.lifecycles.keys()) {
+        this.lifecycles.set(t, { state: 'closed' });
       }
       this.resetAllTracking();
     }
@@ -169,7 +200,7 @@ export class CircuitBreaker {
     const types: BreakerType[] = ['repeated-failure', 'cost-runaway', 'infinite-loop', 'token-burn', 'stall', 'wall-clock'];
     return types.map(type => ({
       type,
-      state: this.states.get(type) || 'closed',
+      state: this.getState(type),
       tripCount: this.tripCounts.get(type) || 0,
       lastTripped: this.lastTripped.get(type),
       lastEvent: this.lastEvents.get(type),
@@ -181,9 +212,9 @@ export class CircuitBreaker {
    */
   getHealth(): 'ok' | 'warning' | 'tripped' {
     let hasHalfOpen = false;
-    for (const state of this.states.values()) {
-      if (state === 'open') return 'tripped';
-      if (state === 'half-open') hasHalfOpen = true;
+    for (const lifecycle of this.lifecycles.values()) {
+      if (lifecycle.state === 'open') return 'tripped';
+      if (lifecycle.state === 'half-open') hasHalfOpen = true;
     }
     return hasHalfOpen ? 'warning' : 'ok';
   }
@@ -192,8 +223,8 @@ export class CircuitBreaker {
    * Check if any breaker is currently tripped (open state).
    */
   isTripped(): boolean {
-    for (const state of this.states.values()) {
-      if (state === 'open') return true;
+    for (const lifecycle of this.lifecycles.values()) {
+      if (lifecycle.state === 'open') return true;
     }
     return false;
   }
@@ -276,6 +307,7 @@ export class CircuitBreaker {
         break;
       case 'cost-runaway':
         this.costWindow = [];
+        this.totalCost = 0;
         break;
       case 'infinite-loop':
         this.toolCallHistory = [];
@@ -308,7 +340,7 @@ export class CircuitBreaker {
   // ============================================================================
 
   private trip(type: BreakerType, message: string, data?: Record<string, unknown>): BreakerCheckResult {
-    this.states.set(type, 'open');
+    this.lifecycles.set(type, { state: 'open' });
     this.tripCounts.set(type, (this.tripCounts.get(type) || 0) + 1);
     this.lastTripped.set(type, new Date());
 
@@ -320,12 +352,12 @@ export class CircuitBreaker {
 
   private getThresholdMultiplier(type: BreakerType): number {
     // Half-open state uses 50% more generous thresholds
-    return this.states.get(type) === 'half-open' ? 1.5 : 1.0;
+    return this.getState(type) === 'half-open' ? 1.5 : 1.0;
   }
 
-  private checkRepeatedFailure(_data: IterationData): BreakerCheckResult {
+  private checkRepeatedFailure(data: IterationData): BreakerCheckResult {
     const type: BreakerType = 'repeated-failure';
-    if (this.states.get(type) === 'open') return { tripped: false };
+    if (this.getState(type) === 'open') return { tripped: false };
 
     const thresholds = this.config.breakers[type];
     const limit = Math.ceil(thresholds.maxConsecutiveErrors * this.getThresholdMultiplier(type));
@@ -337,12 +369,13 @@ export class CircuitBreaker {
       );
     }
 
+    this.recordHalfOpenCheck(type, !data.error);
     return { tripped: false };
   }
 
   private checkCostRunaway(_data: IterationData): BreakerCheckResult {
     const type: BreakerType = 'cost-runaway';
-    if (this.states.get(type) === 'open') return { tripped: false };
+    if (this.getState(type) === 'open') return { tripped: false };
 
     const thresholds = this.config.breakers[type];
     const multiplier = this.getThresholdMultiplier(type);
@@ -368,18 +401,22 @@ export class CircuitBreaker {
       }
     }
 
+    this.recordHalfOpenCheck(type, true);
     return { tripped: false };
   }
 
   private checkInfiniteLoop(_data: IterationData): BreakerCheckResult {
     const type: BreakerType = 'infinite-loop';
-    if (this.states.get(type) === 'open') return { tripped: false };
+    if (this.getState(type) === 'open') return { tripped: false };
 
     const thresholds = this.config.breakers[type];
     const multiplier = this.getThresholdMultiplier(type);
     const history = this.toolCallHistory;
 
-    if (history.length < 2) return { tripped: false };
+    if (history.length < 2) {
+      this.recordHalfOpenCheck(type, true);
+      return { tripped: false };
+    }
 
     // Check for identical tool calls in window
     const window = history.slice(-thresholds.windowSize);
@@ -412,12 +449,13 @@ export class CircuitBreaker {
       }
     }
 
+    this.recordHalfOpenCheck(type, true);
     return { tripped: false };
   }
 
   private checkTokenBurn(data: IterationData): BreakerCheckResult {
     const type: BreakerType = 'token-burn';
-    if (this.states.get(type) === 'open') return { tripped: false };
+    if (this.getState(type) === 'open') return { tripped: false };
 
     const thresholds = this.config.breakers[type];
     const multiplier = this.getThresholdMultiplier(type);
@@ -441,12 +479,13 @@ export class CircuitBreaker {
       );
     }
 
+    this.recordHalfOpenCheck(type, true);
     return { tripped: false };
   }
 
   private checkStall(_data: IterationData): BreakerCheckResult {
     const type: BreakerType = 'stall';
-    if (this.states.get(type) === 'open') return { tripped: false };
+    if (this.getState(type) === 'open') return { tripped: false };
 
     const thresholds = this.config.breakers[type];
     const limit = Math.ceil(thresholds.maxIdleIterations * this.getThresholdMultiplier(type));
@@ -458,6 +497,7 @@ export class CircuitBreaker {
       );
     }
 
+    this.recordHalfOpenCheck(type, this.idleCount === 0);
     return { tripped: false };
   }
 
@@ -468,7 +508,7 @@ export class CircuitBreaker {
 
   private checkWallClock(_data: IterationData): BreakerCheckResult {
     const type: BreakerType = 'wall-clock';
-    if (this.states.get(type) === 'open') return { tripped: false };
+    if (this.getState(type) === 'open') return { tripped: false };
 
     const thresholds = this.config.breakers[type];
     const multiplier = this.getThresholdMultiplier(type);
@@ -503,6 +543,7 @@ export class CircuitBreaker {
     }
     this.lastIterationStart = now;
 
+    this.recordHalfOpenCheck(type, true);
     return { tripped: false };
   }
 }

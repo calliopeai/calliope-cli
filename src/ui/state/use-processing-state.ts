@@ -7,7 +7,7 @@
  * (including the functional-updater form used to append streaming chunks).
  */
 
-import { useReducer, useCallback } from 'react';
+import { useReducer, useCallback, useRef, type MutableRefObject } from 'react';
 import type { ThinkingState, ActivityState } from '../types.js';
 
 export interface ProcessingState {
@@ -52,6 +52,8 @@ function reducer(state: ProcessingState, action: Action): ProcessingState {
 }
 
 export interface ProcessingStateHook extends ProcessingState {
+  /** Synchronously tracks isProcessing so callbacks never observe a stale pre-effect value. */
+  isProcessingRef: MutableRefObject<boolean>;
   setIsProcessing: (v: boolean) => void;
   setThinkingState: (v: ThinkingState | null) => void;
   setStreamingResponse: (v: string | ((prev: string) => string)) => void;
@@ -61,13 +63,25 @@ export interface ProcessingStateHook extends ProcessingState {
 
 export function useProcessingState(): ProcessingStateHook {
   const [state, dispatch] = useReducer(reducer, INITIAL);
+  const isProcessingRef = useRef(state.isProcessing);
+
+  const setIsProcessing = useCallback((value: boolean) => {
+    isProcessingRef.current = value;
+    dispatch({ type: 'setIsProcessing', value });
+  }, []);
+
+  const reset = useCallback(() => {
+    isProcessingRef.current = false;
+    dispatch({ type: 'reset' });
+  }, []);
 
   return {
     ...state,
-    setIsProcessing: useCallback((value: boolean) => dispatch({ type: 'setIsProcessing', value }), []),
+    isProcessingRef,
+    setIsProcessing,
     setThinkingState: useCallback((value: ThinkingState | null) => dispatch({ type: 'setThinkingState', value }), []),
     setStreamingResponse: useCallback((value: string | ((prev: string) => string)) => dispatch({ type: 'setStreamingResponse', value }), []),
     setActivityState: useCallback((value: ActivityState | null) => dispatch({ type: 'setActivityState', value }), []),
-    reset: useCallback(() => dispatch({ type: 'reset' }), []),
+    reset,
   };
 }

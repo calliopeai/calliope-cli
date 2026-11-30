@@ -47,6 +47,8 @@ export type ProviderPriceCeiling = Readonly<{ input: number; output: number }>;
 export interface AdapterLimits { reasoningEffort?: import('../models/index.js').ReasoningEffort; maxOutputTokens?: number; bounded?: boolean; inputCount?:import('../execution/billing.js').InputCount; priceCeiling?: ProviderPriceCeiling; maxProviderRetries?: number;
   /** Shared dispatcher sets this only when an accounted response checkpoint is installed. */
   retainCompletedResponse?: boolean;
+  /** Optional live reasoning/thinking chunk callback for reasoning models before visible text arrives. */
+  onThinking?: (thought: string) => void;
 }
 export interface ProviderAttemptBudget {
   /** Conservative rates used by this native reservation, in USD per million tokens. */

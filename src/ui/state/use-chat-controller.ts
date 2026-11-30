@@ -107,7 +107,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   const loop = useLoopState();
 
   const { messages, collapseSettings, clearCount, addMessage, setMessages } = transcript;
-  const { isProcessing, thinkingState, streamingResponse, activityState,
+  const { isProcessing, isProcessingRef, thinkingState, streamingResponse, activityState,
     setIsProcessing, setThinkingState, setStreamingResponse, setActivityState } = proc;
   const { provider, model, mode, confirmMode, autoRoute, smartRouteActive, breakerHealth,
     setProvider, setModel, setMode, setBreakerHealth } = modelState;
@@ -119,7 +119,6 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   const { loopActive, loopCancelledRef, setLoopActive } = loop;
 
   // -- Long-lived refs ------------------------------------------------------
-  const isProcessingRef = useRef(false);
   const turnController = useRef(new TurnController());
   useEffect(() => () => turnController.current.cancel(), []);
   const surfacedProviderErrorRef = useRef<string | null>(null);
@@ -136,8 +135,6 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     enabled: config.get('routing')?.enabled ?? false,
     costSensitivity: config.get('routing')?.costSensitivity ?? 0.3,
   });
-
-  useEffect(() => { isProcessingRef.current = isProcessing; }, [isProcessing]);
 
   // -- Derived --------------------------------------------------------------
   // Resolve the true serving provider. An explicitly-selected provider with no
@@ -156,7 +153,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   const matchingRoute = lastRoute?.selected && (isProcessing || lastRoute.requested.provider === provider && lastRoute.requested.model === (model ?? null)) ? lastRoute.selected : undefined;
   if (matchingRoute) actualProvider = matchingRoute.provider;
   const actualModel = matchingRoute?.model || model || DEFAULT_MODELS[actualProvider];
-  const isModalActive = modal.modalMode !== 'none' || approval.pending !== null;
+  const isModalActive = modal.hasRenderableModal || approval.pending !== null;
   const contextPercentage = Math.round((stats.contextTokens / getModelContextLimit(actualProvider, actualModel)) * 100);
   const resolvedBreakerHealth = config.get('circuitBreakersEnabled') !== false ? breakerHealth : undefined;
 
@@ -388,7 +385,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
         if (turnController.current.busy) { addMessage('error', 'Wait for the active operation or cancel it before starting another operation or changing settings.'); return; }
         setIsProcessing(true);
         try { await turnController.current.run(signal => handleCommand(cmd, { ...buildCommandContextRef.current(), isProcessing: false, signal })); }
-        finally { setIsProcessing(false); }
+        finally { if (!turnController.current.busy) setIsProcessing(false); }
       } else await handleCommand(cmd, buildCommandContextRef.current());
     } catch (error) {
       if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Command failed');
@@ -399,6 +396,11 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   // The input-widget concerns (history, clearing) live in InputRegion; this is
   // the content-processing half of the original handleSubmit.
   const onSubmitMessage = useCallback(async (trimmed: string) => {
+    if (/^(exit|quit)$/i.test(trimmed)) {
+      await handleCommandWrapped('/exit');
+      return;
+    }
+
     if (trimmed.startsWith('/') && !/^\/once(?:\s|$)/i.test(trimmed)) {
       await handleCommandWrapped(trimmed);
       return;
@@ -476,8 +478,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
       setEditingQueueIndex(null);
       addMessage('system', '⏹ Cancellation requested. Waiting for active work to stop.');
     } else if (modal.modalMode !== 'none') {
-      modal.setModalMode('none');
-      modal.setPendingComplexPrompt(null);
+      modal.closeModal();
     } else {
       addMessage('system', 'Press Ctrl+C again to quit, or /exit.');
     }
@@ -504,18 +505,16 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
 
   // -- Modal handlers -------------------------------------------------------
   const handleModelSelect = useCallback((selectedModel: string) => {
-    modal.setModalMode('none'); modal.setAvailableModels([]);
+    modal.closeModal();
     void handleCommandWrapped(`/model ${selectedModel}`);
   }, [handleCommandWrapped, modal]);
 
   const handleModalCancel = useCallback(() => {
-    modal.setModalMode('none');
-    modal.setAvailableModels([]);
-    modal.setLatestVersion(null);
+    modal.closeModal();
   }, [modal]);
 
   const handleUpgradeConfirm = useCallback(async () => {
-    modal.setModalMode('none');
+    modal.closeModal();
     addMessage('system', 'Upgrading...');
     try {
       const { performUpgrade } = await import('../../version-check.js');
@@ -530,7 +529,6 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     } catch (e) {
       addMessage('error', `Upgrade failed: ${e instanceof Error ? e.message : String(e)}`);
     }
-    modal.setLatestVersion(null);
   }, [addMessage, modal, exit]);
 
   const openProviderPicker = useCallback(async () => {
@@ -542,7 +540,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
 
   const handleProviderSelect = useCallback((entry: ProviderEntry) => {
     if (entry.configured) {
-      modal.setModalMode('none'); modal.setProviderEntries([]);
+      modal.closeModal();
       void handleCommandWrapped(`/provider ${entry.id}`);
       return;
     }
@@ -550,14 +548,13 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   }, [handleCommandWrapped, modal]);
 
   const handleProviderCancel = useCallback(() => {
-    modal.setModalMode('none');
-    modal.setProviderEntries([]);
+    modal.closeModal();
   }, [modal]);
 
   const handleApiKeySubmit = useCallback((value: string) => {
     const entry = modal.pendingSetupProvider;
     if (!entry) {
-      modal.setModalMode('none');
+      modal.closeModal();
       return;
     }
     try {
@@ -579,19 +576,17 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     } catch (e) {
       addMessage('error', `Failed to configure ${entry.label}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    modal.setPendingSetupProvider(null);
-    modal.setModalMode('none');
+    modal.closeModal();
   }, [addMessage, handleCommandWrapped, modal]);
 
   const handleApiKeyCancel = useCallback(() => {
-    modal.setPendingSetupProvider(null);
-    modal.setModalMode('none');
+    modal.closeModal();
   }, [modal]);
 
   // -- Session-selector / resume handlers -----------------------------------
   const handleSessionSelect = useCallback((session: SessionInfo) => {
+    modal.closeModal();
     void handleCommandWrapped(`/resume ${session.id}`);
-    modal.setModalMode('none');
   }, [handleCommandWrapped, modal]);
 
   const handleSessionDelete = useCallback((session: SessionInfo) => {
@@ -604,52 +599,55 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   }, [addMessage, modal]);
 
   const handleSessionResume = useCallback(() => {
+    modal.closeModal();
     void handleCommandWrapped('/resume');
-    modal.setModalMode('none'); modal.setPreviousSession(null);
   }, [handleCommandWrapped, modal]);
 
   const handleSessionResumeNew = useCallback(() => {
+    modal.closeModal();
     void handleCommandWrapped('/new');
-    modal.setModalMode('none'); modal.setPreviousSession(null);
   }, [handleCommandWrapped, modal]);
 
   // -- Complexity-warning handlers ------------------------------------------
   const handleComplexityProceed = useCallback(async () => {
-    modal.setModalMode('none');
     const submission = modal.pendingComplexPrompt?.submission;
-    modal.setPendingComplexPrompt(null);
+    modal.closeModal();
     if (!submission) return;
 
     saveUndoState();
     setIsProcessing(true);
     try {
       await runAgent(submission);
+    } catch (error) {
+      if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Turn failed');
     } finally {
-      setIsProcessing(false);
+      if (!turnController.current.busy) { setIsProcessing(false); setThinkingState(null); setStreamingResponse(''); }
     }
-  }, [modal, saveUndoState, addMessage, runAgent, setIsProcessing]);
+  }, [modal, saveUndoState, addMessage, runAgent, setIsProcessing, setThinkingState, setStreamingResponse]);
 
   const handleComplexityPlan = useCallback(() => {
-    modal.setModalMode('none');
     const submission = modal.pendingComplexPrompt?.submission;
-    modal.setPendingComplexPrompt(null);
+    modal.closeModal();
     if (!submission) return;
 
     setMode('plan');
     addMessage('system', 'Switched to Plan mode - I\'ll describe what I would do without executing.');
     saveUndoState();
     setIsProcessing(true);
-    void runAgent(submission, 'plan').catch(error => { if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Turn failed'); }).finally(() => setIsProcessing(false));
-  }, [modal, setMode, saveUndoState, addMessage, runAgent, setIsProcessing]);
+    void runAgent(submission, 'plan')
+      .catch(error => { if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Turn failed'); })
+      .finally(() => {
+        if (!turnController.current.busy) { setIsProcessing(false); setThinkingState(null); setStreamingResponse(''); }
+      });
+  }, [modal, setMode, saveUndoState, addMessage, runAgent, setIsProcessing, setThinkingState, setStreamingResponse]);
 
   const handleComplexityCancel = useCallback(() => {
-    modal.setModalMode('none');
-    modal.setPendingComplexPrompt(null);
+    modal.closeModal();
     addMessage('system', 'Operation cancelled.');
   }, [modal, addMessage]);
 
   const handleKeybindingsClose = useCallback(() => {
-    modal.setModalMode('none');
+    modal.closeModal();
   }, [modal]);
 
   // -- Session reset (replaces the old full-remount reset) ------------------

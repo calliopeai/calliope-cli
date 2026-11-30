@@ -69,6 +69,7 @@ export const COMMAND_NAMES = [
   '/once',
   '/mode',
   '/undo',
+  '/rewind',
   '/export',
   '/import',
   '/branch',
@@ -253,6 +254,7 @@ Model & Mode
 
 Conversation
   /undo                       Undo the last change (up to 10 steps)
+  /rewind [list|conversation] Rewind last turn + revert workspace to last git checkpoint
   /branch [name]             Branch and switch conversation with current tool state
   /checkout <id|name>         Switch conversation; workspace files stay in place
   /diff <id|name>             Compare another conversation with the current one
@@ -445,6 +447,49 @@ File references: @filename, ./path, /absolute/path`;
       ctx.setContextTokens(ctx.estimateContextTokens());
 
       ctx.addMessage('system', `✓ Undone (${ctx.undoStack.current.length} more available)`);
+      break;
+    }
+
+    case '/rewind': {
+      const sub = (parts[1] ?? '').toLowerCase();
+      const { listCheckpoints, revertToLastCheckpoint } = await import('../checkpoint.js');
+      if (sub === 'list') {
+        const checkpoints = listCheckpoints();
+        if (checkpoints.length === 0) {
+          ctx.addMessage('system', 'No git checkpoints found. Checkpoints are recorded automatically before edits in a git repo.');
+        } else {
+          const list = checkpoints.slice(0, 15).map((cp, i) => `  [${i}] ${cp.hash}  ${cp.subject} (${new Date(cp.timestamp).toLocaleString()})`).join('\n');
+          ctx.addMessage('system', `Checkpoints (newest first):\n${list}\n\nRun /rewind to roll back the last turn + workspace checkpoint, or /restore <path> [index] for a single file.`);
+        }
+        break;
+      }
+
+      const actions: string[] = [];
+      if (ctx.undoStack.current.length > 0) {
+        ctx.redoStack.current.push({
+          messages: [...ctx.messages],
+          llmMessages: [...ctx.llmMessages.current],
+          timestamp: new Date(),
+        });
+        const prevState = ctx.undoStack.current.pop()!;
+        ctx.setMessages(prevState.messages);
+        ctx.llmMessages.current = prevState.llmMessages;
+        ctx.setContextTokens(ctx.estimateContextTokens());
+        actions.push(`conversation (${ctx.undoStack.current.length} more undo steps)`);
+      }
+
+      if (sub !== 'conversation') {
+        const reverted = revertToLastCheckpoint();
+        if (reverted) {
+          actions.push(`workspace files reverted to checkpoint ${reverted}`);
+        }
+      }
+
+      if (actions.length === 0) {
+        ctx.addMessage('system', 'Nothing to rewind (no undo steps or git checkpoints available).');
+      } else {
+        ctx.addMessage('system', `✓ Rewound ${actions.join(' + ')}.`);
+      }
       break;
     }
 

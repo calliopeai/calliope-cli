@@ -163,8 +163,16 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
   const dynamicMaxTokens = calculateMaxTokens('anthropic', model, messages, tools, limits?.maxOutputTokens, streaming);
   debugLog(`Anthropic request: model=${model}, max_tokens=${dynamicMaxTokens}`);
 
+  // Keep the static base system prompt as its own cached block so appended dynamic
+  // system blocks (like [Auto-compressed context ...]) do not invalidate the prompt cache prefix.
+  const systemParts = messages.filter(m => m.role === 'system').map(m => getTextContent(m.content)).filter(Boolean);
   const systemParam: string | Anthropic.TextBlockParam[] = systemInstruction && enablePromptCache
-    ? [{ type: 'text', text: systemInstruction, cache_control: { type: 'ephemeral' } }]
+    ? (systemParts.length > 1
+        ? [
+            { type: 'text', text: systemParts[0]!, cache_control: { type: 'ephemeral' } },
+            { type: 'text', text: systemParts.slice(1).join('\n\n') },
+          ]
+        : [{ type: 'text', text: systemInstruction, cache_control: { type: 'ephemeral' } }])
     : systemInstruction;
 
   return {model,max_tokens:dynamicMaxTokens,system:systemParam,messages:anthropicMessages,

@@ -1,10 +1,45 @@
-/** Local provider diagnostics; network discovery requires an explicit --probe. */
+/** Local provider diagnostics and project readiness report; network discovery requires an explicit --probe. */
+import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as config from './config.js';
+import { googleAdcSelected } from './auth/google.js';
 import { getAvailableModels } from './model-detection.js';
 import { HealthStore, providerTarget, summarizeHealth, healthOutcome, healthFailure, healthRemediation,
   type HealthProvider, type HealthSettings, type HealthSnapshot, type HealthTarget } from './health/index.js';
+
+export interface ProjectReadinessReport {
+  version: 1;
+  type: 'project-readiness';
+  generatedAt: string;
+  cwd: string;
+  ready: boolean;
+  git: {
+    isRepo: boolean;
+    branch?: string;
+    dirtyFiles?: number;
+  };
+  credentials: {
+    configuredProviders: string[];
+    googleAdc: boolean;
+    envFilesFound: string[];
+  };
+  workspace: {
+    manifests: string[];
+    agentDocs: string[];
+    hasCalliopeDir: boolean;
+    hasProjectBrain: boolean;
+  };
+  sandbox: {
+    platform: string;
+    configuredMode: string;
+    nativeAvailable: boolean;
+    dockerAvailable: boolean;
+  };
+  nextSteps: string[];
+}
 
 export interface ProviderDiagnostic extends HealthSnapshot {
   endpoint: string;
@@ -28,7 +63,111 @@ export interface DoctorOptions {
   signal?: AbortSignal;
   onProgress?: (provider: HealthProvider) => void;
 }
-const USAGE = 'calliope doctor [providers|provider <name>] [--json] [--probe] [--timeout-ms <100..60000>] | doctor provider <name> --reset | doctor --export <file> | doctor --import <file>';
+const USAGE = 'calliope doctor [providers|provider <name>|project|readiness] [--json] [--probe] [--timeout-ms <100..60000>] | doctor provider <name> --reset | doctor --export <file> | doctor --import <file>';
+
+export function diagnoseProjectReadiness(cwd: string = process.cwd()): ProjectReadinessReport {
+  const absCwd = path.resolve(cwd);
+  const exists = (p: string) => {
+    try { return fs.existsSync(p); } catch { return false; }
+  };
+
+  // 1) Git status (local only, bounded timeout)
+  let isRepo = false;
+  let branch: string | undefined;
+  let dirtyFiles: number | undefined;
+  try {
+    const inside = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+      cwd: absCwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+    }).trim();
+    isRepo = inside === 'true';
+    if (isRepo) {
+      branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+        cwd: absCwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+      }).trim() || undefined;
+      const porcelain = execFileSync('git', ['status', '--porcelain'], {
+        cwd: absCwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000,
+      });
+      dirtyFiles = porcelain ? porcelain.trim().split('\n').filter(Boolean).length : 0;
+    }
+  } catch {
+    isRepo = false;
+  }
+
+  // 2) Credentials & env files (existence only; never read secret values)
+  const configuredProviders = config.getConfiguredProviders();
+  const googleAdc = googleAdcSelected();
+  const envCandidates = [
+    path.join(absCwd, '.env'),
+    path.join(absCwd, 'cli.env'),
+    path.join(os.homedir(), '.config', 'calliope', 'cli.env'),
+  ];
+  const envFilesFound = envCandidates.filter(exists);
+
+  // 3) Workspace manifests, agent instructions, and Project Brain
+  const manifests = ['package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'Makefile']
+    .filter(f => exists(path.join(absCwd, f)));
+  const agentDocs = ['AGENTS.md', 'CLAUDE.md', 'bootstrap.md']
+    .filter(f => exists(path.join(absCwd, f)));
+  const hasCalliopeDir = exists(path.join(absCwd, '.calliope'));
+  const hasProjectBrain = exists(path.join(absCwd, '.calliope', 'brain.db'))
+    || exists(path.join(absCwd, '.calliope', 'brain.sqlite'));
+
+  // 4) Sandbox availability
+  const platform = process.platform;
+  const nativeAvailable = platform === 'darwin' && exists('/usr/bin/sandbox-exec');
+  let dockerAvailable = false;
+  try {
+    execFileSync('docker', ['--version'], { stdio: 'ignore', timeout: 1000 });
+    dockerAvailable = true;
+  } catch {
+    dockerAvailable = false;
+  }
+  const configuredMode = String(config.get('sandboxMode') ?? 'auto');
+
+  const ready = configuredProviders.length > 0 || googleAdc;
+  const nextSteps: string[] = [];
+  if (!ready) {
+    nextSteps.push("Configure a provider: run 'calliope --setup', 'calliope auth google adc', or set an API key in .env / cli.env.");
+  }
+  if (!isRepo) {
+    nextSteps.push("Initialize git ('git init') to enable automatic pre-edit checkpoints and /rewind.");
+  }
+  if (!hasProjectBrain) {
+    nextSteps.push("Optional: run 'calliope brain init' to index project knowledge locally.");
+  }
+  nextSteps.push("Run 'calliope doctor --probe' to verify live provider connectivity and model discovery.");
+
+  return {
+    version: 1,
+    type: 'project-readiness',
+    generatedAt: new Date().toISOString(),
+    cwd: absCwd,
+    ready,
+    git: { isRepo, ...(branch ? { branch } : {}), ...(dirtyFiles !== undefined ? { dirtyFiles } : {}) },
+    credentials: { configuredProviders, googleAdc, envFilesFound },
+    workspace: { manifests, agentDocs, hasCalliopeDir, hasProjectBrain },
+    sandbox: { platform, configuredMode, nativeAvailable, dockerAvailable },
+    nextSteps,
+  };
+}
+
+export function formatProjectReadiness(report: ProjectReadinessReport): string {
+  const lines = [
+    `Project readiness: ${report.ready ? 'READY' : 'NEEDS SETUP'} (${report.cwd})`,
+    `  Git: ${report.git.isRepo ? `repo (branch: ${report.git.branch ?? 'detached'}, dirty: ${report.git.dirtyFiles ?? 0})` : 'not a git repository'}`,
+    `  Providers: ${report.credentials.configuredProviders.length ? report.credentials.configuredProviders.join(', ') : 'none configured'}${report.credentials.googleAdc ? ' (Google ADC active)' : ''}`,
+    `  Env files: ${report.credentials.envFilesFound.length ? report.credentials.envFilesFound.join(', ') : 'none found'}`,
+    `  Manifests: ${report.workspace.manifests.length ? report.workspace.manifests.join(', ') : 'none detected'}`,
+    `  Agent docs: ${report.workspace.agentDocs.length ? report.workspace.agentDocs.join(', ') : 'none'}`,
+    `  Project Brain: ${report.workspace.hasProjectBrain ? 'present' : 'not initialized'}`,
+    `  Sandbox: mode=${report.sandbox.configuredMode}, native=${report.sandbox.nativeAvailable ? 'available' : 'unavailable'}, docker=${report.sandbox.dockerAvailable ? 'available' : 'unavailable'}`,
+  ];
+  if (report.nextSteps.length) {
+    lines.push('  Next steps:');
+    for (const step of report.nextSteps) lines.push(`    - ${step}`);
+  }
+  return lines.join('\n');
+}
 
 export async function diagnoseProviders(args: string[], options: DoctorOptions = {}): Promise<{ report: DoctorReport; exitCode: number }> {
   let network = false;
@@ -122,6 +261,12 @@ export function formatDoctor(report: DoctorReport): string {
   return lines.join('\n');
 }
 export async function runDoctor(args: string[], options: DoctorOptions = {}): Promise<number> {
+  if (args[0] === 'project' || args[0] === 'readiness') {
+    const json = args.includes('--json');
+    const report = diagnoseProjectReadiness(process.cwd());
+    process.stdout.write((json ? JSON.stringify(report) : formatProjectReadiness(report)) + '\n');
+    return report.ready ? 0 : 1;
+  }
   const result = await diagnoseProviders(args, options);
   process.stdout.write((args.includes('--json') ? JSON.stringify(result.report) : formatDoctor(result.report)) + '\n');
   return result.exitCode;
