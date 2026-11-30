@@ -7,6 +7,12 @@
 - Paint the interface with the Calliope AI Workbench brand from the design system's terminal token mapping instead of hand-picked ANSI colours, at the terminal's colour depth (truecolor, 256 or 16). `NO_COLOR` and a piped stdout now turn colour off, `FORCE_COLOR` overrides the detection, and `CALLIOPE_THEME=dark|light|no-color` overrides the stored theme for a run.
 - Headless runs no longer end as successful when a turn is cut off by the output limit or the model replies with nothing. They discard truncated tool calls, ask the model to continue (up to 3 times in a row, reported as `status` events with `continuing: true`), and exit 4 with an `error` if it still fails. Iteration, cost and time limits still apply (#470).
 
+## 3.14.0: harness performance and runtime visibility
+
+- Improve prompt caching, asynchronous tool execution, and Gemini support (#559).
+- Update Work mode instructions, context compaction, and runtime state handling (#563, #564).
+- Show live thinking and collapsible tool output, add an @file picker, and expand the account, quota, and credits diagnostics (#564).
+
 ## 3.13.1: inherited headless deadlines
 
 - Let SDK hosts preserve the original Unix-millisecond deadline across headless runs (#555).
