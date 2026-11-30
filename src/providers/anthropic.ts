@@ -315,6 +315,8 @@ export async function chatAnthropic(
             const text = event.delta.text;
             content += text;
             onToken(text);
+          } else if (event.delta.type === 'thinking_delta') {
+            if (event.delta.thinking) limits?.onThinking?.(event.delta.thinking);
           } else if (!blocks && event.delta.type === 'input_json_delta') {
             currentToolInput += event.delta.partial_json;
           }

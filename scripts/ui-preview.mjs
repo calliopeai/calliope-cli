@@ -37,6 +37,10 @@ const distStatusBar = path.join(repoRoot, 'dist', 'ui', 'status-bar.js');
 const distComponents = path.join(repoRoot, 'dist', 'ui', 'components.js');
 const distToolActivity = path.join(repoRoot, 'dist', 'ui', 'regions', 'tool-activity.js');
 const distBootSplash = path.join(repoRoot, 'dist', 'ui', 'boot-splash.js');
+const distTranscriptRegion = path.join(repoRoot, 'dist', 'ui', 'regions', 'transcript-region.js');
+const distMessages = path.join(repoRoot, 'dist', 'ui', 'messages.js');
+const distChatInput = path.join(repoRoot, 'dist', 'ui', 'chat-input.js');
+const distCompletions = path.join(repoRoot, 'dist', 'ui', 'completions.js');
 
 if (!fs.existsSync(distWorkflow)) {
   console.error('dist/ not built yet. Run `npm run build` first.');
@@ -48,6 +52,10 @@ const { StatusBar } = await import(distStatusBar);
 const { ThinkingDisplay, StreamingIndicator, ProcessingIndicator } = await import(distComponents);
 const { ToolActivity } = await import(distToolActivity);
 const { renderBootSplashFrame, renderBootFooter } = await import(distBootSplash);
+const { groupTranscriptMessages } = await import(distTranscriptRegion);
+const { MessageItem } = await import(distMessages);
+const { ChatInput } = await import(distChatInput);
+const { getWorkspaceFileMentions } = await import(distCompletions);
 
 const args = process.argv.slice(2);
 const emitHtml = args.includes('--html');
@@ -251,6 +259,35 @@ const stories = [
       renderFrame(h(ProcessingIndicator, { label: 'Waiting for response' })),
       renderFrame(h(StreamingIndicator, { activity: { action: 'Streaming', target: 'gemini-4-neon', startTime: Date.now() - 2000 } })),
     ].join('\n'),
+  },
+  {
+    id: 'tool-burst-and-at-mentions',
+    title: 'Compact Tool-Burst Summary & @file Mention Autocomplete',
+    width: defaultWidth,
+    frame: (() => {
+      const sampleTranscript = groupTranscriptMessages([
+        { id: 'u1', type: 'user', content: 'Inspect the boot splash and completions' },
+        { id: 't1', type: 'tool', content: '⚡ read_file: src/ui/boot-splash.ts' },
+        { id: 't2', type: 'tool', content: '⚡ grep: extractAtMention src/ui/' },
+        { id: 't3', type: 'tool', content: '⚡ shell: npx vitest run tests/wave-d-ui-ux.test.ts' },
+        { id: 'a1', type: 'assistant', content: 'Both modules are wired and passing.' },
+      ], false);
+      const mentionSuggestions = getWorkspaceFileMentions('boot', repoRoot, 5);
+      const noop = () => {};
+      return [
+        ...sampleTranscript.map(msg => renderFrame(h(MessageItem, { msg }))),
+        renderFrame(h(ChatInput, {
+          value: 'check @boot',
+          onChange: noop,
+          onSubmit: noop,
+          onEscape: noop,
+          onCycleMode: noop,
+          disabled: true,
+          cwd: repoRoot,
+          suggestions: mentionSuggestions,
+        })),
+      ].join('\n');
+    })(),
   },
 ];
 

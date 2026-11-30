@@ -504,6 +504,7 @@ ${bold('USAGE')}
   calliope doctor [providers|provider <name>] [--json] [--probe] [--timeout-ms <100..60000>]
   calliope doctor project [--json]        Inspect current workspace readiness (git, env, config, sandbox)
   calliope doctor readiness [--json]      Alias for 'doctor project'
+  calliope doctor usage|quota [--probe] [--json]  Check OpenAI, Anthropic, and Google account/quota status
   calliope doctor provider <name> --reset Reset recorded provider health history
   calliope doctor --export <file>         Export local health history
   calliope doctor --import <file>         Import local health history

@@ -198,6 +198,28 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
   let progressTimer: ReturnType<typeof setTimeout> | undefined;
   let lastProgressFlush = 0;
   const PROGRESS_THROTTLE_MS = 100;
+  let thoughtChars = 0;
+  let recentThought = '';
+  let thinkingTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastThinkingFlush = 0;
+  const THINKING_THROTTLE_MS = 120;
+  const MAX_RECENT_THOUGHT_CHARS = 240;
+  const resetThinking = () => {
+    if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = undefined; }
+    thoughtChars = 0;
+    recentThought = '';
+    lastThinkingFlush = 0;
+  };
+  const flushThinking = () => {
+    if (streamStarted || ctx.signal?.aborted) return;
+    ctx.setThinkingState({
+      status: 'Thinking...',
+      detail: `${thoughtChars} chars`,
+      thinking: recentThought.trim() || undefined,
+      iteration,
+      maxIterations: isFiniteIterationLimit(maxIterations) ? maxIterations : undefined,
+    });
+  };
   const showToolProgress = (immediate = false) => {
     const now = Date.now();
     if (immediate || now - lastProgressFlush >= PROGRESS_THROTTLE_MS) {
@@ -217,6 +239,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
   ctx.circuitBreaker?.beginTurn();
   const clearDisplay = () => {
     if (progressTimer) { clearTimeout(progressTimer); progressTimer = undefined; }
+    resetThinking();
     toolProgress.clear();
     flusher?.destroy();
     ctx.setThinkingState(null);
@@ -253,6 +276,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
         ctx.ledger?.startIteration(ctx.ledger.getNextIterationNumber());
         flusher?.destroy();
         flusher = createStreamFlusher(delta => { if (!ctx.signal?.aborted) ctx.setStreamingResponse(prev => prev + delta); });
+        resetThinking();
         streamStarted = false;
         ctx.setStreamingResponse('');
         ctx.setThinkingState({ status: index === 1 ? 'Analyzing request...' : 'Processing response...',
@@ -286,10 +310,32 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       },
       onStreamReset: () => {
         flusher?.destroy(); flusher = createStreamFlusher(delta => { if (!ctx.signal?.aborted) ctx.setStreamingResponse(prev => prev + delta); });
+        resetThinking();
         streamStarted = false; ctx.setStreamingResponse('');
       },
+      onThinking: thought => {
+        if (!thought || streamStarted || ctx.signal?.aborted) return;
+        thoughtChars += thought.length;
+        recentThought = (recentThought + thought).slice(-MAX_RECENT_THOUGHT_CHARS);
+        const now = Date.now();
+        if (now - lastThinkingFlush >= THINKING_THROTTLE_MS) {
+          if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = undefined; }
+          lastThinkingFlush = now;
+          flushThinking();
+        } else if (!thinkingTimer) {
+          thinkingTimer = setTimeout(() => {
+            thinkingTimer = undefined;
+            lastThinkingFlush = Date.now();
+            flushThinking();
+          }, THINKING_THROTTLE_MS - (now - lastThinkingFlush));
+        }
+      },
       onToken: token => {
-        if (!streamStarted) { ctx.setThinkingState(null); streamStarted = true; }
+        if (!streamStarted) {
+          if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = undefined; }
+          ctx.setThinkingState(null);
+          streamStarted = true;
+        }
         flusher?.push(token);
       },
       onRetry: (attempt, error, delayMs) => ctx.setThinkingState({ status: `Retrying... (attempt ${attempt + 1})`,

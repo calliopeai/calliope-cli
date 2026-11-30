@@ -85,6 +85,7 @@ export interface TurnOptions {
   prepare?: (request: RuntimeRequest, iteration: number) => Promise<RuntimeRequest>;
   onCompression?: (result: CompressionResult) => void;
   onToken?: StreamCallback; onRetry?: RetryCallback;
+  onThinking?: (thought: string) => void;
   onStreamReset?: () => void;
   onStreamEvent?: ChatOptions['onStreamEvent'];
   onUsage?: (response: LLMResponse, request: RuntimeRequest, cost: number) => void;
@@ -280,11 +281,20 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     if (!runtimeState) return;
     runtimeState.effect = value;
     if (runtimeState.version === 2) {
-      const phase = value.kind === 'quiescent' ? 'ready' : value.kind === 'provider' ? 'provider_pending'
-        : value.kind === 'verification' ? 'verification_pending' : value.kind === 'question' ? 'question_pending' : 'tools_pending';
-      runtimeState.execution = { phase, activeEffects: value.kind === 'quiescent' ? []
-        : value.kind === 'provider' || value.kind === 'verification' ? [{ ...value }]
-        : [...activeEffects.values()].filter((item): item is Exclude<TurnRuntimeState['effect'], { kind: 'quiescent' }> => item.kind !== 'quiescent').map(item => ({ ...item })) };
+      if (value.kind === 'quiescent') {
+        runtimeState.execution = { phase: 'ready', activeEffects: [] };
+      } else if (value.kind === 'provider') {
+        runtimeState.execution = { phase: 'provider_pending', activeEffects: [{ kind: 'provider', id: value.id }] };
+      } else if (value.kind === 'verification') {
+        runtimeState.execution = { phase: 'verification_pending', activeEffects: [{ kind: 'verification', id: value.id }] };
+      } else if (value.kind === 'question') {
+        runtimeState.execution = { phase: 'question_pending', activeEffects: [{ kind: 'question', id: value.id }] };
+      } else {
+        const toolEffects = [...activeEffects.values()]
+          .filter((item): item is { kind: 'tool'; id: string } => item.kind === 'tool')
+          .map(item => ({ kind: 'tool' as const, id: item.id }));
+        runtimeState.execution = { phase: 'tools_pending', activeEffects: toolEffects };
+      }
     }
   };
   const recordedResponse = () => {
@@ -530,6 +540,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       reasoningEffort: options.reasoningEffort,
       ...(paidFallback ? { maxProviderRetries: 0 } : options.maxProviderRetries !== undefined ? { maxProviderRetries: options.maxProviderRetries } : {}),
       selectionMode: origin.provider === 'auto' ? 'auto' : 'explicit',
+      onThinking: stream ? options.onThinking : undefined,
       onStreamReset: stream ? options.onStreamReset : undefined,
       onStreamEvent: event => { runlog.streamAttempt(event, { iteration: iterations, provider: input.provider, model: input.model }); return options.onStreamEvent?.(event); },
       onHealthWarning: (message, denied = false) => {
