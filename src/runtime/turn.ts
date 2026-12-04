@@ -132,6 +132,8 @@ export interface TurnOptions {
   onTurnProgressCommitted?: (progress: Readonly<TurnProgress>, signal?: AbortSignal) => Promise<void>;
   /** Cooperatively control this same turn at persisted, quiescent boundaries. */
   control?: RuntimeControl;
+  /** Defer pause until this turn can be recovered by a replacement worker. */
+  pauseAtRecoverableCheckpoint?: boolean;
   /** Proof from the existing checkpoint writer; this callback does not write another journal. */
   controlSnapshot?: () => ControlCheckpoint;
   onControlReady?: (checkpoint: ControlReadyCheckpoint, signal?: AbortSignal) => Promise<void>;
@@ -211,6 +213,10 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   if (options.runtimeStateVersion !== undefined &&
       (options.retainRuntimeState !== true || ![1, 2].includes(options.runtimeStateVersion)))
     throw new Error('Runtime state version requires capture and version 1 or 2.');
+  if (options.pauseAtRecoverableCheckpoint !== undefined &&
+      (typeof options.pauseAtRecoverableCheckpoint !== 'boolean' || options.pauseAtRecoverableCheckpoint &&
+        (!options.control || options.runtimeStateVersion !== 2 || !options.onRuntimeStateCommitted)))
+    throw new Error('Recoverable pause requires execution control and acknowledged version 2 runtime state.');
   const { signal, messages } = options;
   options.circuitBreaker?.beginTurn();
   const toolRuntime = bindHostToolRuntime(options.toolRuntime, options.execution);
@@ -435,6 +441,10 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   const controlBoundary: ControlBoundary = {
     sessionId: options.sessionId, signal,
     checkpoint: async () => { await checkpoint('active'); return options.controlSnapshot!(); },
+    canPause: options.pauseAtRecoverableCheckpoint ? () =>
+      runtimeState?.version === 2 && runtimeState.effect.kind === 'quiescent' &&
+      runtimeState.execution.activeEffects.length === 0 &&
+      (runtimeState.execution.phase === 'ready' || runtimeState.execution.phase === 'context_recorded') : undefined,
     validate: async () => { throwIfCancelled(signal); await guard?.refreshAuthority(signal); checkBudget(); },
     steer: text => { messages.current.push({ role: 'user', content: text }); runlog.userPrompt(text); },
     committed: options.onControlCommitted,
