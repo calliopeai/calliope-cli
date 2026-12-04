@@ -47,6 +47,7 @@ export interface ControlBoundary {
   signal?: AbortSignal;
   checkpoint: () => Promise<ControlCheckpoint>;
   validate: () => void | Promise<void>;
+  canPause?: () => boolean;
   steer: (text: string) => void;
   committed?: (receipt: ControlReceipt, signal?: AbortSignal) => void | Promise<void>;
 }
@@ -210,7 +211,7 @@ export class RuntimeControl {
     throwIfCancelled(boundary.signal);
     if (!this.#bound || boundary.sessionId !== this.#sessionId || this.#isStopped())
       throw new Error('Control boundary does not belong to this active turn.');
-    if (this.#lifecycle.phase === 'pausing') {
+    if (this.#lifecycle.phase === 'pausing' && (boundary.canPause?.() ?? true)) {
       const { pause } = this.#lifecycle;
       pause.receipt = await this.#receipt('paused', pause.id, boundary);
       if (this.#isStopped()) throw new Error('Turn control has stopped.');

@@ -994,6 +994,49 @@ describe('headless execution control', () => {
     expect(events().filter(row => row.type === 'status' && row.data.control)).toHaveLength(3);
   });
 
+  it.each([false, true])('pauses at the correct tool boundary with recoverable pause set to %s', async pauseAtRecoverableCheckpoint => {
+    const { RuntimeControl } = await import('../src/runtime/index.js');
+    const control = new RuntimeControl();
+    const requested = Promise.withResolvers<Awaited<ReturnType<typeof control.pause>>>();
+    mockChat.mockResolvedValueOnce({
+      content: '', usage: { inputTokens: 1, outputTokens: 1 },
+      toolCalls: [{ id: 'read', name: 'read_file', arguments: { path: 'README.md' } }],
+    }).mockResolvedValueOnce({ content: 'done', usage: { inputTokens: 1, outputTokens: 1 } });
+    mockExecuteTool.mockResolvedValueOnce({ result: 'Project context', isError: false });
+    let pauseRequested = false;
+    const running = runHeadless({
+      prompt: 'Read the project context', provider: 'anthropic', control,
+      retainRuntimeState: true, runtimeStateVersion: 2, pauseAtRecoverableCheckpoint,
+      onRuntimeStateCommitted: async ({ runtimeState }) => {
+        if (runtimeState.version === 2 && runtimeState.execution.phase === 'tools_pending' && !pauseRequested) {
+          pauseRequested = true;
+          requested.resolve(control.pause('tool-boundary'));
+        }
+      },
+    });
+    const paused = await Promise.race([
+      requested.promise,
+      running.then(() => { throw new Error('Run ended before it paused'); }),
+    ]);
+    expect(currentEvidence()).toMatchObject({
+      revision: paused.revision, runtimeState: { execution: {
+        phase: pauseAtRecoverableCheckpoint ? 'ready' : 'tools_pending', activeEffects: [],
+      } },
+    });
+    expect(mockExecuteTool).toHaveBeenCalledTimes(pauseAtRecoverableCheckpoint ? 1 : 0);
+    expect(mockChat).toHaveBeenCalledOnce();
+    await control.resume(paused);
+    expect(await running).toBe(0);
+    expect(mockExecuteTool).toHaveBeenCalledOnce();
+  });
+
+  it('rejects recoverable pause without acknowledged version 2 runtime capture', async () => {
+    const { RuntimeControl } = await import('../src/runtime/index.js');
+    expect(await runHeadless({ prompt: 'Original goal', provider: 'anthropic',
+      control: new RuntimeControl(), pauseAtRecoverableCheckpoint: true })).toBe(2);
+    expect(mockChat).not.toHaveBeenCalled();
+  });
+
   it('keeps the original wall-clock deadline active while paused', async () => {
     const { RuntimeControl } = await import('../src/runtime/index.js');
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

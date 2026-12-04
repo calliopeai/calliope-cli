@@ -56,6 +56,7 @@ export const CAP_EXIT_CODE = 6;
 export type HeadlessOutputMode = 'json' | 'text';
 
 export const HEADLESS_PROGRESS_PROTOCOL_VERSION = 1;
+export const HEADLESS_RECOVERABLE_PAUSE_PROTOCOL_VERSION = 1;
 /** Opt-in original-turn evidence only; does not advertise cold execution resume. */
 export const HEADLESS_RUNTIME_STATE_PROTOCOL_VERSION = 1;
 /** Explicit phase/effect capture only, without cold execution resume. */
@@ -114,6 +115,8 @@ export interface HeadlessOptions {
   maxCompletionChecks?: number;
   /** Control this original live turn; state and receipts do not recover a terminated process. */
   control?: RuntimeControl;
+  /** Acknowledge pause only after a recoverable version 2 checkpoint can be saved. */
+  pauseAtRecoverableCheckpoint?: boolean;
   onControlCommitted?: (receipt: ControlReceipt, signal?: AbortSignal) => Promise<void>;
   /** Acknowledge the first saved control checkpoint before any provider inference. */
   onControlReady?: (checkpoint: ControlReadyCheckpoint, signal?: AbortSignal) => Promise<void>;
@@ -335,6 +338,12 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
     emit({ type: 'error', timestamp: now(), data: { message: 'Control acknowledgment requires an execution controller.' } }, outputMode);
     return 2;
   }
+  if (options.pauseAtRecoverableCheckpoint !== undefined &&
+      (typeof options.pauseAtRecoverableCheckpoint !== 'boolean' || options.pauseAtRecoverableCheckpoint &&
+        (!options.control || options.runtimeStateVersion !== 2 || !options.onRuntimeStateCommitted))) {
+    emit({ type: 'error', timestamp: now(), data: { message: 'Recoverable pause requires execution control and acknowledged version 2 runtime state.' } }, outputMode);
+    return 2;
+  }
   if (options.reasoningEffort !== undefined && !isReasoningEffort(options.reasoningEffort)) {
     emit({ type: 'error', timestamp: now(), data: { message: 'Invalid headless reasoning effort' } }, outputMode);
     return 2;
@@ -538,6 +547,7 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       preferenceSources: preference.sources,
       messages: { current: messages }, signal, maxIterations, maxRetries,
       control: options.control,
+      pauseAtRecoverableCheckpoint: options.pauseAtRecoverableCheckpoint,
       controlSnapshot: options.control || options.completionCheck ? () => {
         if (!savedControl) throw new Error('Execution control checkpoint is unavailable.');
         return savedControl;
