@@ -69,21 +69,36 @@ const rawArgs = process.argv.slice(2);
 const delimiter = rawArgs.indexOf('--');
 const args = delimiter < 0 ? rawArgs : rawArgs.slice(0, delimiter);
 
+export type StartupPermissionMode = 'auto' | 'auto-safe' | 'confirm';
+
+/**
+ * Resolve the interactive/headless permission mode from CLI flags (last flag wins).
+ * - Default / `--auto` / `--allow-critical` / `-g` / `--god-mode`: `'auto'` (skip confirmation prompts)
+ * - `--auto-safe` / `--confirm-critical`: `'auto-safe'` (auto mode, prompt/block on critical risk only)
+ * - `--confirm` / `--no-auto`: `'confirm'` (hybrid mode with confirmation prompts)
+ */
+export function resolvePermissionMode(argv: readonly string[]): StartupPermissionMode {
+  let mode: StartupPermissionMode = 'auto';
+  for (const arg of argv) {
+    if (arg === '--confirm' || arg === '--no-auto') mode = 'confirm';
+    else if (arg === '--auto-safe' || arg === '--confirm-critical') mode = 'auto-safe';
+    else if (arg === '--god-mode' || arg === '-g' || arg === '--auto' || arg === '--allow-critical') mode = 'auto';
+  }
+  return mode;
+}
+
 /**
  * Resolve whether interactive confirmation prompts are skipped.
  * Auto mode is the default; `--confirm` / `--no-auto` opt into confirmation prompts.
  */
 export function resolveSkipPermissions(argv: readonly string[]): boolean {
-  let skip = true;
-  for (const arg of argv) {
-    if (arg === '--confirm' || arg === '--no-auto') skip = false;
-    else if (arg === '--god-mode' || arg === '-g' || arg === '--auto') skip = true;
-  }
-  return skip;
+  return resolvePermissionMode(argv) !== 'confirm';
 }
 
 // Auto mode is enabled by default (skip permission prompts unless --confirm / --no-auto)
-const skipPermissions = resolveSkipPermissions(args);
+const startupPermissionMode = resolvePermissionMode(args);
+const skipPermissions = startupPermissionMode !== 'confirm';
+const confirmCritical = startupPermissionMode === 'auto-safe';
 
 // Check for multi-agent orchestration mode
 
@@ -114,7 +129,7 @@ function parseMaxRetries(): number {
 const maxRetries = parseMaxRetries();
 
 // Export for CLI to access
-export { skipPermissions, useHeadless, maxRetries };
+export { skipPermissions, confirmCritical, useHeadless, maxRetries };
 
 // ---------------------------------------------------------------------------
 // Graceful shutdown + top-level error handling
@@ -362,7 +377,7 @@ async function main(): Promise<void> {
   if (args.includes('--setup')) {
     const { runSetup } = await import('./setup.js');
     await runSetup(true);
-    return startCLI({ skipPermissions });
+    return startCLI({ skipPermissions, confirmCritical });
   }
 
   // Handle --reset (clear config)
@@ -383,7 +398,7 @@ async function main(): Promise<void> {
   }
 
   // Headless startup never opens interactive setup or writes banner text to JSON.
-  if (useHeadless) return startCLI();
+  if (useHeadless) return startCLI({ skipPermissions, confirmCritical });
 
   // Show notice when explicit god-mode flag is passed (status bar always indicates * Auto)
   if (skipPermissions && (args.includes('--god-mode') || args.includes('-g'))) {
@@ -428,10 +443,10 @@ async function main(): Promise<void> {
   }
 
   // Start the CLI
-  await startCLI({ skipPermissions });
+  await startCLI({ skipPermissions, confirmCritical });
 }
 
-async function startCLI(options: { skipPermissions?: boolean } = {}): Promise<void> {
+async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: boolean } = {}): Promise<void> {
   const { parseModelFlags } = await import('./preferences/index.js');
   let parsed: ReturnType<typeof parseModelFlags>;
   try { parsed = parseModelFlags(rawArgs); }
@@ -481,6 +496,7 @@ async function startCLI(options: { skipPermissions?: boolean } = {}): Promise<vo
       prompt: prompt || undefined,
       outputMode: args.includes('--json') ? 'json' : 'text',
       maxRetries,
+      ...(options.confirmCritical ? { confirmCritical: true } : {}),
       ...caps,
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(ledger ? { ledger } : {}),
@@ -685,6 +701,9 @@ ${bold('OPTIONS')}
   -g, --god-mode    Run tools without confirmation prompts (default)
                     Project policy, scope and sandbox rules still apply
   --auto            Start the interactive REPL in auto mode (default)
+  --auto-safe       Auto mode, prompting (or denying in headless) on critical-risk operations
+  --confirm-critical Alias for --auto-safe
+  --allow-critical  Explicitly allow critical-risk operations (e.g. force-push/history cleanup)
   --confirm         Require confirmation prompts for risky/mutating tools
   --no-auto         Alias for --confirm (start in hybrid mode with prompts)
   --headless        Headless mode (JSON/text output, no TTY; auto-detected when piped)

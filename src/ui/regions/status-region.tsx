@@ -21,6 +21,7 @@ export interface StatusRegionProps {
   breakerHealth?: 'ok' | 'warning' | 'tripped';
   smartRouteActive: boolean;
   confirmMode: boolean;
+  confirmCritical?: boolean;
   width: number;
 }
 
@@ -33,6 +34,7 @@ function StatusRegionInner({
   breakerHealth,
   smartRouteActive,
   confirmMode,
+  confirmCritical,
   width,
 }: StatusRegionProps) {
   probeRender('status');
@@ -47,6 +49,7 @@ function StatusRegionInner({
       breakerHealth={breakerHealth}
       smartRouteActive={smartRouteActive}
       confirmMode={confirmMode}
+      confirmCritical={confirmCritical}
       width={width}
     />
   );

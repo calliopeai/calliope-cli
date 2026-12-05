@@ -646,7 +646,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       validateAdmission = undefined;
       const decision = await resolvePermission(call, {
         get cwd() { return options.cwd; }, get mode() { return options.mode; },
-        get confirmation() { return guard && options.confirmation === 'none' ? 'mutating' : options.confirmation; },
+        get confirmation() { return guard && (options.confirmation === 'none' || options.confirmation === 'critical') ? 'mutating' : options.confirmation; },
         signal, get sessionId() { return options.sessionId; }, get approvals() { return options.approvals; },
         authority: (call, cwd) => {
           const denied = toolRuntime ? toolRuntime.denial(call) ?? (toolRuntime.accounted ? guard!.checkHosted(call, cwd) : guard?.check(call, cwd)) : guard?.check(call, cwd);
