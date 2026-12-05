@@ -90,7 +90,7 @@ function makeCircuitBreaker(): CircuitBreaker {
   return cb;
 }
 
-export function useChatController(initial?: ModelPreference, skipPermissions = true): ChatController {
+export function useChatController(initial?: ModelPreference, skipPermissions = true, initialConfirmCritical = false): ChatController {
   const { exit } = useApp();
   const width = useTerminalWidth();
 
@@ -100,7 +100,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
   const conversationCursor = useRef<{ sessionId: string; revision: string | null } | null>(null);
   const transcript = useTranscriptState(sessionRef);
   const stats = useSessionStats();
-  const modelState = useModelState(initial, skipPermissions);
+  const modelState = useModelState(initial, skipPermissions, initialConfirmCritical);
   const modal = useModalState();
   const approval = useApprovalState();
   const queue = useQueueState();
@@ -109,7 +109,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
   const { messages, collapseSettings, clearCount, addMessage, setMessages } = transcript;
   const { isProcessing, isProcessingRef, thinkingState, streamingResponse, activityState,
     setIsProcessing, setThinkingState, setStreamingResponse, setActivityState } = proc;
-  const { provider, model, mode, confirmMode, autoRoute, smartRouteActive, breakerHealth,
+  const { provider, model, mode, confirmMode, confirmCritical, autoRoute, smartRouteActive, breakerHealth,
     setProvider, setModel, setMode, setBreakerHealth, cycleMode } = modelState;
   const { queuedMessages, setQueuedMessages, queuedMessagesRef, editingQueueIndex, setEditingQueueIndex } = queue;
   const [workflows,setWorkflows]=useState<WorkflowSnapshot[]>([]);
@@ -223,9 +223,9 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
 
   // -- Agent / command context builders ------------------------------------
   const buildAgentContext = useCallback((): AgentContext => ({
-    provider, model, mode, confirmMode, autoRoute, actualProvider, actualModel,
+    provider, model, mode, confirmMode, confirmCritical, autoRoute, actualProvider, actualModel,
     approvals: approval.store,
-    approve: (decision, signal) => !confirmMode ? Promise.resolve('allow')
+    approve: (decision, signal) => !confirmMode && !confirmCritical ? Promise.resolve('allow')
       : decision.request ? approval.request(decision.request, signal) : Promise.resolve('reject'),
     preferenceSources: modelState.sources,
     onCheckpoint: (messages, status) => {
@@ -262,7 +262,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     validateAndRepairMessages,
 
     debugLog,
-  }), [approval.store, approval.request, provider, model, modelState.sources, mode, confirmMode, autoRoute, smartRouteActive, actualProvider, actualModel,
+  }), [approval.store, approval.request, provider, model, modelState.sources, mode, confirmMode, confirmCritical, autoRoute, smartRouteActive, actualProvider, actualModel,
     stats.stats, stats.setStats, stats.setContextTokens, setBreakerHealth, setStreamingResponse,
     setThinkingState, setActivityState, setIsProcessing, setQueuedMessages, setEditingQueueIndex,
     loop.setLoopIteration, setLoopActive, addMessage, estimateContextTokens, validateAndRepairMessages]);
@@ -325,10 +325,10 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     toolOutputs: transcript.toolOutputs,
     showToolOutput: output => { modal.setToolOutput(output); modal.setModalMode('tool-output'); },
     approvals: approval.store,
-    approve: (decision,signal) => !confirmMode ? Promise.resolve('allow')
+    approve: (decision,signal) => !confirmMode && !confirmCritical ? Promise.resolve('allow')
       : decision.request ? approval.request(decision.request,signal) : Promise.resolve('reject'),
     cancelActiveTurn: () => turnController.current.cancel(),
-    provider, actualProvider, actualModel, model, mode, confirmMode,
+    provider, actualProvider, actualModel, model, mode, confirmMode, confirmCritical,
     reloadDefaults: modelState.reload,
     conversationCursor,
     clearQueued: () => { setQueuedMessages([]); setEditingQueueIndex(null); },
@@ -337,7 +337,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     queuedMessages: queuedMessages.map(message => message.text), debugEnabled: isDebugEnabled(), modalMode: modal.modalMode,
     ledger: ledgerRef.current,
 
-    setProvider, setModel, setMode, setConfirmMode: modelState.setConfirmMode,
+    setProvider, setModel, setMode, setConfirmMode: modelState.setConfirmMode, setConfirmCritical: modelState.setConfirmCritical,
     setMessages,
     setStats: stats.setStats,
     setModalMode: modal.setModalMode as (m: string) => void,
@@ -361,9 +361,9 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     runLoop,
     startFleetPolling: () => { fleetStartPolling(handleFleetInstruction); },
     openProviderPicker: () => openProviderPickerRef.current?.(),
-  }), [onWorkflowProgress,workflowHudMode,approval.store, approval.request, transcript.toolOutputs, provider, modelState.reload, actualProvider, actualModel, model, mode, confirmMode, messages, stats.stats, stats.setStats,
+  }), [onWorkflowProgress,workflowHudMode,approval.store, approval.request, transcript.toolOutputs, provider, modelState.reload, actualProvider, actualModel, model, mode, confirmMode, confirmCritical, messages, stats.stats, stats.setStats,
     stats.setContextTokens, loopActive, isProcessing, thinkingState, streamingResponse, queuedMessages,
-    modal.modalMode, modal.setModalMode, modal.setToolOutput, modal.setAvailableModels, setProvider, setModel, setMode, modelState.setConfirmMode,
+    modal.modalMode, modal.setModalMode, modal.setToolOutput, modal.setAvailableModels, setProvider, setModel, setMode, modelState.setConfirmMode, modelState.setConfirmCritical,
     setMessages, setLoopActive, loop.setLoopPrompt, loop.setLoopMaxIterations, loop.setLoopCompletionPromise,
     loop.setLoopIteration, addMessage, estimateContextTokens, runLoop, handleFleetInstruction]);
 
@@ -675,7 +675,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
 
   const statusProps: StatusRegionProps = {
     provider: actualProvider, model: actualModel, mode, stats: stats.stats,
-    contextTokens: stats.contextTokens, breakerHealth: resolvedBreakerHealth, smartRouteActive, confirmMode, width,
+    contextTokens: stats.contextTokens, breakerHealth: resolvedBreakerHealth, smartRouteActive, confirmMode, confirmCritical, width,
   };
 
   const queuedMessageTexts = useMemo(() => queuedMessages.map(message => message.text), [queuedMessages]);
