@@ -655,6 +655,31 @@ describe('assessToolRisk - extended cases', () => {
   });
 });
 
+describe('assessShellRisk compound commands and wrappers', () => {
+  it('elevates chained commands to the highest risk segment', () => {
+    expect(assessShellRisk('echo ok && git push --force origin main').level).toBe('critical');
+    expect(assessShellRisk('ls -la; rm -rf ./build').level).toBe('critical');
+    expect(assessShellRisk('cd sub && git reset --hard HEAD~1').level).toBe('critical');
+    expect(assessShellRisk('echo start || sudo rm -rf /tmp/x').level).toBe('critical');
+    expect(assessShellRisk('cd sub && git push origin main').level).toBe('high');
+    expect(assessShellRisk('cd sub && npm test').level).toBe('medium');
+    expect(assessShellRisk('cd sub && ls -la').level).toBe('low');
+  });
+
+  it('normalizes leading env vars and subshell wrappers', () => {
+    expect(assessShellRisk('FOO=1 rm -rf ./tmp').level).toBe('critical');
+    expect(assessShellRisk('NODE_ENV=test npm test').level).toBe('medium');
+    expect(assessShellRisk('(git push --force origin main)').level).toBe('critical');
+    expect(assessShellRisk('{ git reset --hard; }').level).toBe('critical');
+  });
+
+  it('does not split operators inside quotes or fd redirections', () => {
+    expect(assessShellRisk('echo "a && rm -rf /"').level).toBe('low');
+    expect(assessShellRisk('npm test 2>&1 | head -20').level).toBe('medium');
+    expect(assessShellRisk('ls -la >/dev/null 2>&1').level).toBe('low');
+  });
+});
+
 // ============================================================================
 // Security: System Prompt Safety Preamble (#37)
 // ============================================================================

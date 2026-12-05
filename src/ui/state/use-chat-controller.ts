@@ -90,7 +90,7 @@ function makeCircuitBreaker(): CircuitBreaker {
   return cb;
 }
 
-export function useChatController(initial?: ModelPreference, skipPermissions = false): ChatController {
+export function useChatController(initial?: ModelPreference, skipPermissions = true): ChatController {
   const { exit } = useApp();
   const width = useTerminalWidth();
 
@@ -110,7 +110,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
   const { isProcessing, isProcessingRef, thinkingState, streamingResponse, activityState,
     setIsProcessing, setThinkingState, setStreamingResponse, setActivityState } = proc;
   const { provider, model, mode, confirmMode, autoRoute, smartRouteActive, breakerHealth,
-    setProvider, setModel, setMode, setBreakerHealth } = modelState;
+    setProvider, setModel, setMode, setBreakerHealth, cycleMode } = modelState;
   const { queuedMessages, setQueuedMessages, queuedMessagesRef, editingQueueIndex, setEditingQueueIndex } = queue;
   const [workflows,setWorkflows]=useState<WorkflowSnapshot[]>([]);
   const [workflowHudMode,setWorkflowHudMode]=useState<WorkflowHudMode>('agents');
@@ -458,14 +458,6 @@ export function useChatController(initial?: ModelPreference, skipPermissions = f
     catch (error) { addMessage('error', error instanceof Error ? error.message : 'Cannot queue message'); return; }
     addMessage('system', `📨 Queued: "${msg.substring(0, 50)}${msg.length > 50 ? '...' : ''}"`);
   }, [addMessage, setQueuedMessages]);
-
-  const cycleMode = useCallback(() => {
-    setMode(current => {
-      const modes: Mode[] = ['plan', 'hybrid', 'work'];
-      const idx = modes.indexOf(current);
-      return modes[(idx + 1) % modes.length]!;
-    });
-  }, [setMode]);
 
   const handleEscape = useCallback(() => {
     if (isProcessing) {

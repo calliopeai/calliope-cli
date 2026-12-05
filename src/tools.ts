@@ -860,7 +860,7 @@ const BLOCKED_COMMANDS = [
   /^fdisk/,
   /^parted/,
   /^format/,
-  />\s*\/dev\//,          // redirect to devices
+  />\s*\/dev\/(?!null(?:\s|$|[;&|]))/, // redirect to devices (allow /dev/null)
   /^chmod\s+-R\s+777/,
   /^curl.*\|\s*(sh|bash)/, // pipe to shell
   /^wget.*\|\s*(sh|bash)/,
@@ -989,7 +989,7 @@ function extractFilePathsFromCommand(command: string): string[] {
     paths.push(p);
   }
 
-  // Also catch redirection targets: > /path, >> /path
+  // Also catch redirection targets: > /path, >> /path (allow harmless /dev/null sink)
   const redirectPattern = />{1,2}\s*((?:\/|~\/)[^\s;|&]+)/g;
   while ((match = redirectPattern.exec(command)) !== null) {
     let p = match[1]!;
@@ -997,6 +997,7 @@ function extractFilePathsFromCommand(command: string): string[] {
       p = path.join(process.env.HOME || '/tmp', p.slice(2));
     }
     p = p.replace(/['"]+$/, '');
+    if (p === '/dev/null') continue;
     paths.push(p);
   }
 

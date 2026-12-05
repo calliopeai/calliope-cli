@@ -39,7 +39,7 @@ export interface ChatHandle {
   resetSession: () => void;
 }
 
-export function TerminalChat({ controllerRef, initialPreference, skipPermissions = false }: { controllerRef?: MutableRefObject<ChatHandle | null>; initialPreference?: ModelPreference; skipPermissions?: boolean }) {
+export function TerminalChat({ controllerRef, initialPreference, skipPermissions = true }: { controllerRef?: MutableRefObject<ChatHandle | null>; initialPreference?: ModelPreference; skipPermissions?: boolean }) {
   const c = useChatController(initialPreference, skipPermissions);
 
   // Mount counter for the reset-without-remount assertion (no-op in production).

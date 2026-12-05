@@ -17,6 +17,17 @@ function initialSmartRoute(): boolean {
   return config.get('routing')?.enabled ?? false;
 }
 
+interface ExecutionModeState {
+  mode: Mode;
+  confirmMode: boolean;
+}
+
+function initialExecutionMode(skipPermissions: boolean): ExecutionModeState {
+  return skipPermissions
+    ? { mode: 'work', confirmMode: false }
+    : { mode: 'hybrid', confirmMode: true };
+}
+
 export interface ModelStateHook {
   provider: LLMProvider;
   setProvider: React.Dispatch<React.SetStateAction<LLMProvider>>;
@@ -26,6 +37,7 @@ export interface ModelStateHook {
   setMode: React.Dispatch<React.SetStateAction<Mode>>;
   confirmMode: boolean;
   setConfirmMode: React.Dispatch<React.SetStateAction<boolean>>;
+  cycleMode: () => void;
   autoRoute: boolean;
   setAutoRoute: React.Dispatch<React.SetStateAction<boolean>>;
   smartRouteActive: boolean;
@@ -38,7 +50,7 @@ export interface ModelStateHook {
   reload: (cwd: string) => void;
 }
 
-export function useModelState(initial?: ModelPreference, skipPermissions = false): ModelStateHook {
+export function useModelState(initial?: ModelPreference, skipPermissions = true): ModelStateHook {
   const [choice, setChoice] = useState(() => resolvePreferences(process.cwd(), { session: initial }));
   const { provider, model, sources, warnings } = choice;
   const setProvider: ModelStateHook['setProvider'] = useCallback(value => setChoice(previous => {
@@ -50,8 +62,24 @@ export function useModelState(initial?: ModelPreference, skipPermissions = false
     const model = typeof value === 'function' ? value(previous.model) : value;
     return { ...previous, model, sources: { ...previous.sources, model: model ? 'session' : null } };
   }), []);
-  const [mode, setMode] = useState<Mode>('hybrid');            // Default to hybrid mode
-  const [confirmMode, setConfirmMode] = useState<boolean>(!skipPermissions); // Require confirmation for risky ops
+  const [executionMode, setExecutionMode] = useState<ExecutionModeState>(() => initialExecutionMode(skipPermissions));
+  const { mode, confirmMode } = executionMode;
+  const setMode: ModelStateHook['setMode'] = useCallback(value => setExecutionMode(previous => ({
+    ...previous,
+    mode: typeof value === 'function' ? value(previous.mode) : value,
+  })), []);
+  const setConfirmMode: ModelStateHook['setConfirmMode'] = useCallback(value => setExecutionMode(previous => ({
+    ...previous,
+    confirmMode: typeof value === 'function' ? value(previous.confirmMode) : value,
+  })), []);
+  const cycleMode = useCallback(() => {
+    setExecutionMode(previous => {
+      if (!previous.confirmMode) return { mode: 'plan', confirmMode: true };
+      if (previous.mode === 'plan') return { mode: 'hybrid', confirmMode: true };
+      if (previous.mode === 'hybrid') return { mode: 'work', confirmMode: true };
+      return { mode: 'work', confirmMode: false };
+    });
+  }, []);
   const [autoRoute, setAutoRoute] = useState<boolean>(false);    // Auto model routing
   const [smartRouteActive, setSmartRouteActive] = useState<boolean>(initialSmartRoute);
   const [breakerHealth, setBreakerHealth] = useState<BreakerHealth>('ok');
@@ -62,8 +90,7 @@ export function useModelState(initial?: ModelPreference, skipPermissions = false
 
   const reset = useCallback(() => {
     setChoice(resolvePreferences(process.cwd(), { session: initial }));
-    setMode('hybrid');
-    setConfirmMode(!skipPermissions);
+    setExecutionMode(initialExecutionMode(skipPermissions));
     setAutoRoute(false);
     setSmartRouteActive(initialSmartRoute());
     setBreakerHealth('ok');
@@ -74,6 +101,7 @@ export function useModelState(initial?: ModelPreference, skipPermissions = false
     model, setModel,
     mode, setMode,
     confirmMode, setConfirmMode,
+    cycleMode,
     autoRoute, setAutoRoute,
     smartRouteActive, setSmartRouteActive,
     breakerHealth, setBreakerHealth,

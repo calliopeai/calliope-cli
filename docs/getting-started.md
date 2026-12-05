@@ -84,27 +84,28 @@ applies them. Work and hybrid modes ask for confirmation on risky operations.
 
 ## Modes
 
-Calliope has four modes. It starts in `hybrid`.
+Calliope has four modes. It starts in `auto`.
 
 | Mode | Behavior |
 |------|----------|
-| `plan` | Chat and planning only; no tools run. Good for exploring. |
-| `hybrid` | Plans before complex work, then executes. Default. |
-| `work` | Executes directly and asks before risky or mutating tools. |
-| `auto` | Executes directly without per-tool prompts for this session. |
+| `auto` | Executes directly without per-tool prompts. Default. |
+| `plan` | Chat and planning only; read-only tools only. Good for exploring. |
+| `hybrid` | Plans before complex work, then executes with confirmation prompts. |
+| `work` | Executes directly and asks before high/critical-risk tools. |
 
-Switch with `/mode <name>`, or press `Shift+Tab` to cycle. Start in plan mode
-when you want to think through an approach before any files change:
+Switch with `/mode <name>`, or press `Shift+Tab` to cycle. Start with
+`--confirm` (or `--no-auto`) if you want per-tool confirmation prompts from the
+start, or switch to plan mode when you want to think through an approach before
+any files change:
 
 ```
 /mode plan
 How should I structure the auth module?
 ```
 
-Use `/mode auto` when you want the current interactive session to continue
-without approval prompts. `/auto on|off` and `/permissions off|on` control the
-same setting. Policy, project scope, sandbox and orchestration authority checks
-still apply.
+`/auto on|off` and `/permissions off|on` toggle confirmation prompts for the
+current session. Policy, project scope, sandbox and orchestration authority
+checks still apply.
 
 ## Key commands
 
@@ -152,8 +153,10 @@ as standing context. Create one and add notes:
     --setup         run the setup wizard
     --config        show config path and status
     --reset         clear all configuration
--g, --god-mode      run tools without confirmation prompts
-    --auto          start the interactive REPL in auto mode
+-g, --god-mode      run tools without confirmation prompts (default)
+    --auto          start the interactive REPL in auto mode (default)
+    --confirm       require confirmation prompts for risky/mutating tools
+    --no-auto       alias for --confirm (start in hybrid mode with prompts)
     --headless      non-interactive mode (auto-detected when piped)
     --json          emit a JSON event stream (with --headless)
     --max-retries N retry failed tool calls N times in headless mode (default 3)

@@ -250,7 +250,7 @@ Model & Mode
   /doctor [providers|provider <name>]   Provider health; --probe checks discovery
   /defaults [save|reset]     Inspect or persist project model defaults
   /once --provider <name> -- <prompt>   Override one turn (also --model)
-  /mode [plan|hybrid|work|auto]  Switch execution mode (Shift+Tab cycles safe modes)
+  /mode [plan|hybrid|work|auto]  Switch execution mode (Shift+Tab cycles modes)
 
 Conversation
   /undo                       Undo the last change (up to 10 steps)
@@ -259,7 +259,7 @@ Conversation
   /checkout <id|name>         Switch conversation; workspace files stay in place
   /diff <id|name>             Compare another conversation with the current one
   /replay [revision]          Read recorded conversation without executing tools
-  /auto [on|off]              Run without prompts for this REPL session
+  /auto [on|off]              Run without prompts for this REPL session (default: on)
   /permissions [off|on|list|reset|revoke <id>]  Control prompts and saved approvals
   /brain init|status|ingest|search|entity|neighbors|path  Project knowledge
   /kg search|graph           Knowledge graph
@@ -415,7 +415,7 @@ File references: @filename, ./path, /absolute/path`;
         ctx.addMessage('system', `Mode: ${MODE_CONFIG[m].icon} ${MODE_CONFIG[m].label} - ${MODE_CONFIG[m].description}`);
       } else {
         const currentConfig = MODE_CONFIG[ctx.mode];
-        ctx.addMessage('system', `Mode: ${ctx.confirmMode ? `${currentConfig.icon} ${currentConfig.label}` : '* Auto'}\nOptions: plan, hybrid, work, auto\nUse Shift+Tab to cycle safe modes`);
+        ctx.addMessage('system', `Mode: ${ctx.confirmMode ? `${currentConfig.icon} ${currentConfig.label}` : '* Auto'}\nOptions: plan, hybrid, work, auto\nUse Shift+Tab to cycle modes`);
       }
       break;
 

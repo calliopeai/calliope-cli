@@ -52,7 +52,7 @@ provider backends, and a small, tested command surface.
 | Key | Action |
 |-----|--------|
 | `Tab` | Complete commands and paths |
-| `Shift+Tab` | Cycle mode (plan -> hybrid -> work) |
+| `Shift+Tab` | Cycle mode (plan -> hybrid -> work -> auto) |
 | `Up` / `Down` | Navigate input history |
 | `Ctrl+C` | Cancel the current operation |
 | `Esc` | Dismiss a picker or modal |

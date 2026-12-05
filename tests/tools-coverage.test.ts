@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { TOOLS, getTools, executeTool } from '../src/tools.js';
+import { TOOLS, getTools, executeTool, checkToolBoundary } from '../src/tools.js';
 import { resetScope, isInScope } from '../src/scope.js';
 import type { ToolCall } from '../src/types.js';
 
@@ -130,6 +130,14 @@ describe('blocked commands - sub-command splitting', () => {
   it('should block redirect to device: > /dev/sda', async () => {
     const result = await executeTool(makeTool('shell', { command: 'echo garbage > /dev/sda' }), tmpDir);
     expect(result.result).toContain('blocked');
+  });
+
+  it('should allow redirect to /dev/null while still blocking non-null /dev/ devices', async () => {
+    expect(checkToolBoundary(makeTool('shell', { command: 'echo ok >/dev/null' }), tmpDir)).toBeUndefined();
+    expect(checkToolBoundary(makeTool('shell', { command: 'npm test 2>/dev/null' }), tmpDir)).toBeUndefined();
+
+    const blockedPrefix = await executeTool(makeTool('shell', { command: 'echo x > /dev/nullify' }), tmpDir);
+    expect(blockedPrefix.result).toContain('blocked');
   });
 });
 
