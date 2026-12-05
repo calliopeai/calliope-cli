@@ -21,33 +21,102 @@ import { resolveIterationLimit } from '../src/iteration-limit.js';
 import { useChatController, type ChatController } from '../src/ui/state/use-chat-controller.js';
 import { useLoopState, type LoopStateHook } from '../src/ui/state/use-loop-state.js';
 import { _resetModeTracking } from '../src/ui/agent.js';
+import { resolvePermission } from '../src/runtime/permissions.js';
+import { scopeManager } from '../src/scope.js';
 import { resetRunLogs } from '../src/runlog.js';
+import type { ToolCall } from '../src/types.js';
 
 vi.stubEnv('CALLIOPE_NO_AUTORUN', '1');
-const { resolveSkipPermissions } = await import('../src/bin.js');
+const { resolveSkipPermissions, resolvePermissionMode } = await import('../src/bin.js');
 
-describe('resolveSkipPermissions CLI flag defaults', () => {
+describe('resolvePermissionMode and resolveSkipPermissions CLI flag defaults', () => {
   it('defaults to auto mode (skipPermissions = true) with no flags', () => {
+    expect(resolvePermissionMode([])).toBe('auto');
+    expect(resolvePermissionMode(['fix the bug'])).toBe('auto');
     expect(resolveSkipPermissions([])).toBe(true);
     expect(resolveSkipPermissions(['fix the bug'])).toBe(true);
   });
 
   it('keeps --auto, -g, and --god-mode enabled', () => {
+    expect(resolvePermissionMode(['--auto'])).toBe('auto');
+    expect(resolvePermissionMode(['-g'])).toBe('auto');
+    expect(resolvePermissionMode(['--god-mode'])).toBe('auto');
     expect(resolveSkipPermissions(['--auto'])).toBe(true);
     expect(resolveSkipPermissions(['-g'])).toBe(true);
     expect(resolveSkipPermissions(['--god-mode'])).toBe(true);
   });
 
+  it('selects auto-safe with --auto-safe or --confirm-critical', () => {
+    expect(resolvePermissionMode(['--auto-safe'])).toBe('auto-safe');
+    expect(resolvePermissionMode(['--confirm-critical'])).toBe('auto-safe');
+    expect(resolveSkipPermissions(['--auto-safe'])).toBe(true);
+    expect(resolveSkipPermissions(['--confirm-critical'])).toBe(true);
+  });
+
   it('opts into confirmation prompts with --confirm or --no-auto', () => {
+    expect(resolvePermissionMode(['--confirm'])).toBe('confirm');
+    expect(resolvePermissionMode(['--no-auto'])).toBe('confirm');
     expect(resolveSkipPermissions(['--confirm'])).toBe(false);
     expect(resolveSkipPermissions(['--no-auto'])).toBe(false);
   });
 
   it('honors the last mode flag when conflicting flags are passed', () => {
-    expect(resolveSkipPermissions(['--no-auto', '--auto'])).toBe(true);
-    expect(resolveSkipPermissions(['--confirm', '-g'])).toBe(true);
-    expect(resolveSkipPermissions(['--auto', '--confirm'])).toBe(false);
-    expect(resolveSkipPermissions(['--god-mode', '--no-auto'])).toBe(false);
+    expect(resolvePermissionMode(['--no-auto', '--auto'])).toBe('auto');
+    expect(resolvePermissionMode(['--confirm', '-g'])).toBe('auto');
+    expect(resolvePermissionMode(['--auto', '--confirm'])).toBe('confirm');
+    expect(resolvePermissionMode(['--god-mode', '--no-auto'])).toBe('confirm');
+    expect(resolvePermissionMode(['--auto', '--auto-safe'])).toBe('auto-safe');
+    expect(resolvePermissionMode(['--confirm', '--confirm-critical'])).toBe('auto-safe');
+    expect(resolvePermissionMode(['--auto-safe', '--auto'])).toBe('auto');
+    expect(resolvePermissionMode(['--auto-safe', '--allow-critical'])).toBe('auto');
+    expect(resolvePermissionMode(['--confirm-critical', '--allow-critical'])).toBe('auto');
+    expect(resolvePermissionMode(['--confirm-critical', '--confirm'])).toBe('confirm');
+  });
+});
+
+describe('resolvePermission confirmation="critical" tier', () => {
+  let cwd: string;
+
+  beforeEach(() => {
+    cwd = realpathSync(mkdtempSync(join(tmpdir(), 'calliope-critical-tier-')));
+    scopeManager.reset(cwd);
+  });
+
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it('allows none, low, medium, and high risk operations without prompting while confirming critical', async () => {
+    const approve = vi.fn(async () => 'allow' as const);
+    const mediumEdit: ToolCall = { id: 'c1', name: 'edit_file', arguments: { path: 'index.ts', old_string: 'a', new_string: 'b' } };
+    const highCertWrite: ToolCall = { id: 'c2', name: 'write_file', arguments: { path: 'asked.crt', content: 'CERT' } };
+    const highRm: ToolCall = { id: 'c3', name: 'shell', arguments: { command: 'rm old.txt' } };
+    const highGitPush: ToolCall = { id: 'c4', name: 'git', arguments: { operation: 'push', args: 'origin main' } };
+
+    expect((await resolvePermission(mediumEdit, { cwd, mode: 'work', confirmation: 'critical', approve })).decision).toBe('allow');
+    expect((await resolvePermission(highCertWrite, { cwd, mode: 'work', confirmation: 'critical', approve })).decision).toBe('allow');
+    expect((await resolvePermission(highRm, { cwd, mode: 'work', confirmation: 'critical', approve })).decision).toBe('allow');
+    expect((await resolvePermission(highGitPush, { cwd, mode: 'work', confirmation: 'critical', approve })).decision).toBe('allow');
+    expect(approve).not.toHaveBeenCalled();
+
+    const criticalForcePush: ToolCall = { id: 'c5', name: 'git', arguments: { operation: 'push', args: '--force origin main' } };
+    const criticalFilterRepo: ToolCall = { id: 'c5b', name: 'shell', arguments: { command: 'git filter-repo --path secrets.txt --invert-paths' } };
+    const criticalRmRf: ToolCall = { id: 'c6', name: 'shell', arguments: { command: 'rm -rf ./dist' } };
+    const criticalChained: ToolCall = { id: 'c7', name: 'shell', arguments: { command: 'echo ok && git reset --hard HEAD~1' } };
+
+    // Fails closed with confirm when no approve callback is supplied (e.g. headless --auto-safe)
+    expect((await resolvePermission(criticalForcePush, { cwd, mode: 'work', confirmation: 'critical' })).decision).toBe('confirm');
+    expect((await resolvePermission(criticalFilterRepo, { cwd, mode: 'work', confirmation: 'critical' })).decision).toBe('confirm');
+    expect((await resolvePermission(criticalRmRf, { cwd, mode: 'work', confirmation: 'critical' })).decision).toBe('confirm');
+    expect((await resolvePermission(criticalChained, { cwd, mode: 'work', confirmation: 'critical' })).decision).toBe('confirm');
+
+    // Allows when explicitly approved, denies when rejected
+    expect((await resolvePermission(criticalForcePush, { cwd, mode: 'work', confirmation: 'critical', approve })).decision).toBe('allow');
+    expect(approve).toHaveBeenCalledTimes(1);
+
+    const reject = vi.fn(async () => 'reject' as const);
+    expect((await resolvePermission(criticalChained, { cwd, mode: 'work', confirmation: 'critical', approve: reject })).decision).toBe('deny');
+    expect(reject).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -85,12 +154,18 @@ describe('default interactive auto mode and uncapped multi-iteration turns', () 
   let toolIterationsTarget = 1;
   let callsIssued = 0;
   let targetPath = 'auto-default.txt';
+  let customToolCall: { name: string; arguments: Record<string, unknown> } | null = null;
 
   const json = (value: unknown) =>
     new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
 
   function DefaultHarness() {
     controller = useChatController();
+    return null;
+  }
+
+  function AutoSafeHarness() {
+    controller = useChatController(undefined, true, true);
     return null;
   }
 
@@ -117,6 +192,7 @@ describe('default interactive auto mode and uncapped multi-iteration turns', () 
     toolIterationsTarget = 1;
     callsIssued = 0;
     targetPath = 'auto-default.txt';
+    customToolCall = null;
     vi.spyOn(process, 'cwd').mockReturnValue(root);
     for (const provider of config.getProviderNames()) {
       const vars = config.getProviderEnvVars(provider);
@@ -137,6 +213,8 @@ describe('default interactive auto mode and uncapped multi-iteration turns', () 
       expect(url.pathname).toBe('/v1/chat/completions');
       if (callsIssued < toolIterationsTarget) {
         callsIssued++;
+        const toolName = customToolCall?.name ?? 'write_file';
+        const toolArgs = customToolCall?.arguments ?? { path: targetPath, content: `step-${callsIssued}` };
         const chunks = [{
           id: `toy-${callsIssued}`,
           model: 'deepseek-live',
@@ -146,11 +224,11 @@ describe('default interactive auto mode and uncapped multi-iteration turns', () 
               role: 'assistant',
               tool_calls: [{
                 index: 0,
-                id: `write-${callsIssued}`,
+                id: `tool-${callsIssued}`,
                 type: 'function',
                 function: {
-                  name: 'write_file',
-                  arguments: JSON.stringify({ path: targetPath, content: `step-${callsIssued}` }),
+                  name: toolName,
+                  arguments: JSON.stringify(toolArgs),
                 },
               }],
             },
@@ -218,33 +296,45 @@ describe('default interactive auto mode and uncapped multi-iteration turns', () 
     expect(existsSync(join(root, 'blocked-in-plan.txt'))).toBe(false);
   });
 
-  it('cycles Shift+Tab across auto -> plan -> hybrid -> work -> auto and restores default on resetSession()', async () => {
+  it('cycles Shift+Tab across auto -> plan -> hybrid -> work -> auto-safe -> auto and restores default on resetSession()', async () => {
     await mount();
     expect(controller.status.confirmMode).toBe(false);
+    expect(controller.status.confirmCritical).toBe(false);
     expect(controller.input.currentMode).toBe('work');
 
     controller.input.onCycleMode();
     await vi.waitFor(() => {
       expect(controller.input.currentMode).toBe('plan');
       expect(controller.status.confirmMode).toBe(true);
+      expect(controller.status.confirmCritical).toBe(false);
     });
 
     controller.input.onCycleMode();
     await vi.waitFor(() => {
       expect(controller.input.currentMode).toBe('hybrid');
       expect(controller.status.confirmMode).toBe(true);
+      expect(controller.status.confirmCritical).toBe(false);
     });
 
     controller.input.onCycleMode();
     await vi.waitFor(() => {
       expect(controller.input.currentMode).toBe('work');
       expect(controller.status.confirmMode).toBe(true);
+      expect(controller.status.confirmCritical).toBe(false);
     });
 
     controller.input.onCycleMode();
     await vi.waitFor(() => {
       expect(controller.input.currentMode).toBe('work');
       expect(controller.status.confirmMode).toBe(false);
+      expect(controller.status.confirmCritical).toBe(true);
+    });
+
+    controller.input.onCycleMode();
+    await vi.waitFor(() => {
+      expect(controller.input.currentMode).toBe('work');
+      expect(controller.status.confirmMode).toBe(false);
+      expect(controller.status.confirmCritical).toBe(false);
     });
 
     // Switch away then verify resetSession restores default auto mode
@@ -254,6 +344,64 @@ describe('default interactive auto mode and uncapped multi-iteration turns', () 
     await vi.waitFor(() => {
       expect(controller.input.currentMode).toBe('work');
       expect(controller.status.confirmMode).toBe(false);
+      expect(controller.status.confirmCritical).toBe(false);
+    });
+  });
+
+  it('supports auto-safe mode via startup flag and slash commands (runs non-critical freely, prompts on critical)', async () => {
+    await mount(AutoSafeHarness);
+    expect(controller.input.currentMode).toBe('work');
+    expect(controller.status.confirmMode).toBe(false);
+    expect(controller.status.confirmCritical).toBe(true);
+
+    // High-risk file write (.crt) executes automatically without prompting in auto-safe mode
+    targetPath = 'asked.crt';
+    await controller.input.onSubmitMessage('Write asked.crt in auto-safe');
+    expect(controller.modal.pendingApproval).toBeNull();
+    expect(readFileSync(join(root, 'asked.crt'), 'utf8')).toBe('step-1');
+
+    // Critical operation (git push --force) opens the interactive approval modal
+    callsIssued = 0;
+    customToolCall = { name: 'git', arguments: { operation: 'push', args: '--force origin main' } };
+    const criticalTurn = controller.input.onSubmitMessage('Force push');
+    await vi.waitFor(() => expect(controller.modal.pendingApproval).toBeTruthy());
+    controller.modal.onApprovalAnswer!(controller.modal.pendingApproval!.id, 'reject');
+    await criticalTurn;
+    expect(controller.transcript.messages.some(m => m.type === 'tool' && m.content.includes('Permission denied'))).toBe(true);
+
+    // Switching via slash commands updates auto-safe cleanly and resetSession restores startup auto-safe
+    await controller.input.onSubmitMessage('/auto on');
+    await vi.waitFor(() => {
+      expect(controller.status.confirmMode).toBe(false);
+      expect(controller.status.confirmCritical).toBe(false);
+    });
+    await controller.input.onSubmitMessage('/auto safe');
+    await vi.waitFor(() => {
+      expect(controller.status.confirmMode).toBe(false);
+      expect(controller.status.confirmCritical).toBe(true);
+    });
+    await controller.input.onSubmitMessage('/permissions on');
+    await vi.waitFor(() => {
+      expect(controller.status.confirmMode).toBe(true);
+      expect(controller.status.confirmCritical).toBe(false);
+    });
+    await controller.input.onSubmitMessage('/permissions critical');
+    await vi.waitFor(() => {
+      expect(controller.status.confirmMode).toBe(false);
+      expect(controller.status.confirmCritical).toBe(true);
+    });
+    await controller.input.onSubmitMessage('/mode auto');
+    await vi.waitFor(() => expect(controller.status.confirmCritical).toBe(false));
+    await controller.input.onSubmitMessage('/mode auto-safe');
+    await vi.waitFor(() => expect(controller.status.confirmCritical).toBe(true));
+
+    await controller.input.onSubmitMessage('/mode plan');
+    await vi.waitFor(() => expect(controller.input.currentMode).toBe('plan'));
+    controller.resetSession();
+    await vi.waitFor(() => {
+      expect(controller.input.currentMode).toBe('work');
+      expect(controller.status.confirmMode).toBe(false);
+      expect(controller.status.confirmCritical).toBe(true);
     });
   });
 

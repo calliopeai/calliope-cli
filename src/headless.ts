@@ -107,6 +107,8 @@ export interface HeadlessOptions {
   onProviderRequestReserved?: TurnOptions['onProviderRequestReserved'];
   /** Trusted workspace transport; task text cannot configure this capability. */
   toolRuntime?: TurnOptions['toolRuntime'];
+  /** Require approval (fail closed without approveTool) for critical-risk operations (--auto-safe / --confirm-critical). */
+  confirmCritical?: boolean;
   /** Approve one exact saved-session request through the canonical permission resolver. */
   approveTool?: (request: HeadlessToolApprovalRequest, signal?: AbortSignal) => Promise<'allow' | 'reject' | 'cancelled'>;
   signal?: AbortSignal;
@@ -589,7 +591,7 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
         }
       } : undefined,
       ...(options.maxCost !== undefined ? { maxCostPerRun: options.maxCost } : {}),
-      runlog, confirmation: approveTool ? 'mutating' : 'none', tools: getTools, toolRuntime: options.toolRuntime,
+      runlog, confirmation: approveTool ? 'mutating' : options.confirmCritical ? 'critical' : 'none', tools: getTools, toolRuntime: options.toolRuntime,
       validateToolAdmission: approveTool ? () => {
         const current = readSessionConversation(sessionId);
         return !!savedControl && current.revision === savedControl.revision && 'checksum' in current && current.checksum === savedControl.checksum;

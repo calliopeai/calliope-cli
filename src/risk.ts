@@ -143,6 +143,7 @@ const SHELL_PATTERNS: Record<RiskLevel, RegExp[]> = {
     /^git\s+push.*--force/,
     /^git\s+push.*-f/,
     /^git\s+reset\s+--hard/,
+    /^git\s+filter-(?:branch|repo)(\s|$)/,
     /^npm\s+exec/,
     /^eval\s/,
     /\|\s*sh(\s|$)/,
@@ -400,6 +401,13 @@ export function assessToolRisk(toolCall: ToolCall): RiskAssessment {
         level: 'low',
         reason: `Read-only git operation: ${operation}`,
         requiresConfirmation: false,
+      };
+    }
+    if (operation === 'filter-branch' || operation === 'filter-repo') {
+      return {
+        level: 'critical',
+        reason: `Git history rewrite operation: ${operation}`,
+        requiresConfirmation: true,
       };
     }
     if (operation === 'push') {

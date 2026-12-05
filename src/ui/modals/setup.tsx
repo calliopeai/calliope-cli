@@ -86,7 +86,7 @@ export function KeybindingsModal({ onClose }: { onClose: () => void }) {
       <Text bold color={getInkColor('system')}>General:</Text>
       <Text>  Enter          Submit message</Text>
       <Text>  Alt/Ctrl+Enter Insert newline (multiline)</Text>
-      <Text>  Shift+Tab      Cycle modes (plan/hybrid/work/auto)</Text>
+      <Text>  Shift+Tab      Cycle modes (plan/hybrid/work/auto-safe/auto)</Text>
       <Text>  Esc            Cancel operation / show hint</Text>
       <Text>  Ctrl+C         Exit</Text>
       <Text>  ↑/↓            Navigate input history</Text>

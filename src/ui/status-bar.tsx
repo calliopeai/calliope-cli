@@ -39,6 +39,7 @@ function StatusBarInner({
   breakerHealth,
   smartRouteActive,
   confirmMode = true,
+  confirmCritical = false,
   width,
 }: {
   provider: string;
@@ -49,6 +50,7 @@ function StatusBarInner({
   breakerHealth?: 'ok' | 'warning' | 'tripped';
   smartRouteActive?: boolean;
   confirmMode?: boolean;
+  confirmCritical?: boolean;
   width?: number;
 }) {
   const termWidth = width || process.stdout.columns || 80;
@@ -91,7 +93,11 @@ function StatusBarInner({
     <Box flexDirection="column">
       <Separator />
       <Text dimColor wrap="truncate-end">
-        {confirmMode ? <>{modeConfig.icon} {modeConfig.label}</> : <Text color={accentColor}>* Auto</Text>}
+        {confirmMode
+          ? <>{modeConfig.icon} {modeConfig.label}</>
+          : confirmCritical
+            ? <Text color={warningColor}>* Auto-Safe</Text>
+            : <Text color={accentColor}>* Auto</Text>}
         {' │ '}
         {provider}:{displayModel}
         {' │ '}

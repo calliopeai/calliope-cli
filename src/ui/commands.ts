@@ -118,6 +118,7 @@ export interface CommandContext {
   model: string | undefined;
   mode: Mode;
   confirmMode: boolean;
+  confirmCritical?: boolean;
   messages: UIMessage[];
   stats: SessionStats;
   loopActive: boolean;
@@ -134,6 +135,7 @@ export interface CommandContext {
   setModel: (m: string | undefined) => void;
   setMode: (m: Mode | ((prev: Mode) => Mode)) => void;
   setConfirmMode: (enabled: boolean) => void;
+  setConfirmCritical?: (enabled: boolean) => void;
   setMessages: (msgs: UIMessage[]) => void;
   setStats: (s: SessionStats) => void;
   setModalMode: (m: string) => void;
@@ -250,7 +252,7 @@ Model & Mode
   /doctor [providers|provider <name>]   Provider health; --probe checks discovery
   /defaults [save|reset]     Inspect or persist project model defaults
   /once --provider <name> -- <prompt>   Override one turn (also --model)
-  /mode [plan|hybrid|work|auto]  Switch execution mode (Shift+Tab cycles modes)
+  /mode [plan|hybrid|work|auto-safe|auto]  Switch execution mode (Shift+Tab cycles modes)
 
 Conversation
   /undo                       Undo the last change (up to 10 steps)
@@ -259,8 +261,8 @@ Conversation
   /checkout <id|name>         Switch conversation; workspace files stay in place
   /diff <id|name>             Compare another conversation with the current one
   /replay [revision]          Read recorded conversation without executing tools
-  /auto [on|off]              Run without prompts for this REPL session (default: on)
-  /permissions [off|on|list|reset|revoke <id>]  Control prompts and saved approvals
+  /auto [on|safe|off]         Run without prompts (safe prompts on critical risk; default: on)
+  /permissions [off|critical|on|list|reset|revoke <id>]  Control prompts and saved approvals
   /brain init|status|ingest|search|entity|neighbors|path  Project knowledge
   /kg search|graph           Knowledge graph
   /improve history|propose|run|rollback [--run <id>]  Bounded improvement cycles
@@ -326,19 +328,19 @@ File references: @filename, ./path, /absolute/path`;
     case '/kg': {
       const { runBrainCommand } = await import('../brain/index.js');
       const { parseOrchestrationArgs } = await import('../orchestration/index.js');
-      await runBrainCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { kg:parts[0]==='/kg', cwd:getActiveProjectDir(ctx), signal:ctx.signal, mode:ctx.mode, confirmation:ctx.confirmMode?'mutating':'none', approve:ctx.approve?(decision)=>ctx.approve!(decision,ctx.signal):undefined, write:text=>ctx.addMessage('system',text.trimEnd()) });
+      await runBrainCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { kg:parts[0]==='/kg', cwd:getActiveProjectDir(ctx), signal:ctx.signal, mode:ctx.mode, confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none', approve:ctx.approve?(decision)=>ctx.approve!(decision,ctx.signal):undefined, write:text=>ctx.addMessage('system',text.trimEnd()) });
       break;
     }
     case '/improve': {
       const { runImprovementCommand } = await import('../improvement/index.js');
       const { parseOrchestrationArgs } = await import('../orchestration/index.js');
-      await runImprovementCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd:getActiveProjectDir(ctx), signal:ctx.signal, mode:ctx.mode, source:'repl', approvals:ctx.approvals, confirmation:ctx.confirmMode?'mutating':'none', approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined, write:text=>ctx.addMessage('system',text.trimEnd()) });
+      await runImprovementCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd:getActiveProjectDir(ctx), signal:ctx.signal, mode:ctx.mode, source:'repl', approvals:ctx.approvals, confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none', approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined, write:text=>ctx.addMessage('system',text.trimEnd()) });
       break;
     }
     case '/orchestrate': {
       const { runGoalCommand } = await import('../goals/index.js');
       const { parseOrchestrationArgs } = await import('../orchestration/index.js');
-      await runGoalCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', ...(ctx.provider?{preference:{provider:ctx.provider,...(ctx.model?{model:ctx.model}:{})}}:{}), approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write:text=>ctx.addMessage('system',text.trimEnd()) });
+      await runGoalCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', ...(ctx.provider?{preference:{provider:ctx.provider,...(ctx.model?{model:ctx.model}:{})}}:{}), approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write:text=>ctx.addMessage('system',text.trimEnd()) });
       break;
     }
     case '/run':
@@ -346,7 +348,7 @@ File references: @filename, ./path, /absolute/path`;
     case '/tasks': {
       const { runOrchestrationCommand, parseOrchestrationArgs } = await import('../orchestration/index.js');
       if(command==='/agents'&&parts[1]==='hud'){const mode=parts[2]??'agents';if(parts.length>3||!['agents','workflows','off'].includes(mode)){ctx.addMessage('error','Usage: /agents hud agents|workflows|off');return;}ctx.setWorkflowHudMode?.(mode as import('./workflow-progress.js').WorkflowHudMode);ctx.addMessage('system',`Workflow HUD: ${mode}.`);return;}
-      await runOrchestrationCommand(command.slice(1) as 'run' | 'agents' | 'tasks', parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write: text => ctx.addMessage('system', text.trimEnd()) });
+      await runOrchestrationCommand(command.slice(1) as 'run' | 'agents' | 'tasks', parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write: text => ctx.addMessage('system', text.trimEnd()) });
       break;
     }
 
@@ -360,18 +362,24 @@ File references: @filename, ./path, /absolute/path`;
       const setting = parts[1]?.toLowerCase();
       const enableAuto = command === '/auto' && setting === 'on'
         || command === '/permissions' && ['off', 'auto'].includes(setting ?? '');
+      const enableAutoSafe = command === '/auto' && ['safe', 'critical'].includes(setting ?? '')
+        || command === '/permissions' && ['critical', 'auto-safe'].includes(setting ?? '');
       const disableAuto = command === '/auto' && setting === 'off'
         || command === '/permissions' && ['on', 'ask'].includes(setting ?? '');
-      if (enableAuto || disableAuto) {
-        if (enableAuto) ctx.setMode('work');
+      if (enableAuto || enableAutoSafe || disableAuto) {
+        if (enableAuto || enableAutoSafe) ctx.setMode('work');
         ctx.setConfirmMode(disableAuto);
+        ctx.setConfirmCritical?.(enableAutoSafe);
         ctx.addMessage('system', enableAuto
           ? 'Auto mode ON — tool confirmation prompts are disabled for this REPL session. Project policy, scope, sandbox and orchestration authority still apply.'
-          : 'Auto mode OFF — tool confirmation prompts are enabled.');
+          : enableAutoSafe
+            ? 'Auto-Safe mode ON — non-critical tools run automatically; critical operations require confirmation. Project policy, scope, sandbox and orchestration authority still apply.'
+            : 'Auto mode OFF — tool confirmation prompts are enabled.');
         break;
       }
       if (command === '/auto') {
-        ctx.addMessage('system', `Auto mode ${ctx.confirmMode ? 'OFF' : 'ON'}. Use /auto on or /auto off.`);
+        const label = ctx.confirmMode ? 'OFF' : ctx.confirmCritical ? 'SAFE (confirm critical only)' : 'ON';
+        ctx.addMessage('system', `Auto mode ${label}. Use /auto on, /auto safe, or /auto off.`);
         break;
       }
       const { runPermissions } = await import('../approvals/index.js');
@@ -407,15 +415,25 @@ File references: @filename, ./path, /absolute/path`;
       if (parts[1] === 'auto') {
         ctx.setMode('work');
         ctx.setConfirmMode(false);
+        ctx.setConfirmCritical?.(false);
         ctx.addMessage('system', 'Mode: * Auto — work mode with tool confirmation prompts disabled for this REPL session. Project policy, scope, sandbox and orchestration authority still apply.');
+      } else if (parts[1] === 'auto-safe') {
+        ctx.setMode('work');
+        ctx.setConfirmMode(false);
+        ctx.setConfirmCritical?.(true);
+        ctx.addMessage('system', 'Mode: * Auto-Safe — work mode that runs non-critical tools automatically and prompts before critical operations. Project policy, scope, sandbox and orchestration authority still apply.');
       } else if (parts[1] && ['plan', 'hybrid', 'work'].includes(parts[1])) {
         const m = parts[1] as Mode;
         ctx.setMode(m);
         ctx.setConfirmMode(true);
+        ctx.setConfirmCritical?.(false);
         ctx.addMessage('system', `Mode: ${MODE_CONFIG[m].icon} ${MODE_CONFIG[m].label} - ${MODE_CONFIG[m].description}`);
       } else {
         const currentConfig = MODE_CONFIG[ctx.mode];
-        ctx.addMessage('system', `Mode: ${ctx.confirmMode ? `${currentConfig.icon} ${currentConfig.label}` : '* Auto'}\nOptions: plan, hybrid, work, auto\nUse Shift+Tab to cycle modes`);
+        const currentLabel = ctx.confirmMode
+          ? `${currentConfig.icon} ${currentConfig.label}`
+          : ctx.confirmCritical ? '* Auto-Safe' : '* Auto';
+        ctx.addMessage('system', `Mode: ${currentLabel}\nOptions: plan, hybrid, work, auto-safe, auto\nUse Shift+Tab to cycle modes`);
       }
       break;
 
@@ -495,7 +513,8 @@ File references: @filename, ./path, /absolute/path`;
 
     case '/status': {
       const imgInfo = getTerminalImageInfo();
-      let statusMsg = `${ctx.actualProvider}:${ctx.actualModel} | mode: ${ctx.confirmMode ? ctx.mode : 'auto'} | ${ctx.stats.messageCount} msgs | ${ctx.stats.inputTokens + ctx.stats.outputTokens} tokens | terminal: ${getImageModeLabel(imgInfo.mode)}${imgInfo.truecolor ? ' (truecolor)' : ''} ${imgInfo.width}cols`;
+      const modeLabel = ctx.confirmMode ? ctx.mode : ctx.confirmCritical ? 'auto-safe' : 'auto';
+      let statusMsg = `${ctx.actualProvider}:${ctx.actualModel} | mode: ${modeLabel} | ${ctx.stats.messageCount} msgs | ${ctx.stats.inputTokens + ctx.stats.outputTokens} tokens | terminal: ${getImageModeLabel(imgInfo.mode)}${imgInfo.truecolor ? ' (truecolor)' : ''} ${imgInfo.width}cols`;
 
       // Add fleet status if active
       const fleetSt = fleetStatus();
@@ -1116,6 +1135,7 @@ Stop a running loop with /loop stop`);
           `queuedMessages: ${ctx.queuedMessages.length}`,
           `modalMode: ${ctx.modalMode}`,
           `confirmMode: ${ctx.confirmMode}`,
+          `confirmCritical: ${Boolean(ctx.confirmCritical)}`,
           `loopActive: ${ctx.loopActive}`,
           `thinkingState: ${ctx.thinkingState ? JSON.stringify(ctx.thinkingState) : 'null'}`,
           `streamingResponse length: ${ctx.streamingResponse.length}`,

@@ -272,15 +272,18 @@ describe('Wave A: work mode wiring & action-first directive in runAgentImpl', ()
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
-  it('wires work mode to confirmation="risk", hybrid to "interactive", and confirmMode=false to "none"', async () => {
+  it('wires work mode to confirmation="risk", hybrid to "interactive", auto-safe to "critical", and auto to "none"', async () => {
     await runAgentImpl(makeCtx({ mode: 'work', confirmMode: true }), 'fix bug');
     expect(runTurnMock.mock.calls[0]?.[0]?.confirmation).toBe('risk');
 
     await runAgentImpl(makeCtx({ mode: 'hybrid', confirmMode: true }), 'fix bug');
     expect(runTurnMock.mock.calls[1]?.[0]?.confirmation).toBe('interactive');
 
-    await runAgentImpl(makeCtx({ mode: 'work', confirmMode: false }), 'fix bug');
-    expect(runTurnMock.mock.calls[2]?.[0]?.confirmation).toBe('none');
+    await runAgentImpl(makeCtx({ mode: 'work', confirmMode: false, confirmCritical: true }), 'fix bug');
+    expect(runTurnMock.mock.calls[2]?.[0]?.confirmation).toBe('critical');
+
+    await runAgentImpl(makeCtx({ mode: 'work', confirmMode: false, confirmCritical: false }), 'fix bug');
+    expect(runTurnMock.mock.calls[3]?.[0]?.confirmation).toBe('none');
   });
 
   it('injects the transient action-first work mode directive without persisting it and skips it on plan-to-work handoff', async () => {

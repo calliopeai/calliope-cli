@@ -61,6 +61,7 @@ export interface AgentContext {
   afterLoopTurn?: () => Promise<boolean>;
   mode: Mode;
   confirmMode: boolean;
+  confirmCritical?: boolean;
   autoRoute: boolean;
   actualProvider: string;
   actualModel: string;
@@ -267,7 +268,11 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       prompt: summarizeMessageContent(content), messages: ctx.llmMessages,
       signal: ctx.signal, mode: ctx.mode, maxIterations,
       inheritScope: true, parallel: true, continueOnLength: true, tools: getTools,
-      confirmation: ctx.confirmMode ? (ctx.mode === 'work' ? 'risk' : 'interactive') : 'none',
+      confirmation: ctx.confirmMode
+        ? (ctx.mode === 'work' ? 'risk' : 'interactive')
+        : ctx.confirmCritical
+          ? 'critical'
+          : 'none',
       approvals: ctx.approvals,
       approve: ctx.approve ? (_call, decision) => ctx.approve!(decision, ctx.signal) : undefined,
       prepare: async (request, index) => {

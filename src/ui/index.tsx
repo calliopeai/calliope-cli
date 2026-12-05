@@ -39,8 +39,8 @@ export interface ChatHandle {
   resetSession: () => void;
 }
 
-export function TerminalChat({ controllerRef, initialPreference, skipPermissions = true }: { controllerRef?: MutableRefObject<ChatHandle | null>; initialPreference?: ModelPreference; skipPermissions?: boolean }) {
-  const c = useChatController(initialPreference, skipPermissions);
+export function TerminalChat({ controllerRef, initialPreference, skipPermissions = true, confirmCritical = false }: { controllerRef?: MutableRefObject<ChatHandle | null>; initialPreference?: ModelPreference; skipPermissions?: boolean; confirmCritical?: boolean }) {
+  const c = useChatController(initialPreference, skipPermissions, confirmCritical);
 
   // Mount counter for the reset-without-remount assertion (no-op in production).
   useEffect(() => { probeMount('terminal-chat'); }, []);
@@ -69,12 +69,12 @@ export function TerminalChat({ controllerRef, initialPreference, skipPermissions
 // App Wrapper & Entry Point
 // ============================================================================
 
-function App({ initialPreference, skipPermissions }: { initialPreference?: ModelPreference; skipPermissions?: boolean }) {
+function App({ initialPreference, skipPermissions, confirmCritical }: { initialPreference?: ModelPreference; skipPermissions?: boolean; confirmCritical?: boolean }) {
   // The ErrorBoundary swaps in a fallback on a render crash; retrying clears its
   // error state, which remounts TerminalChat fresh — no remount key needed.
   return (
     <ErrorBoundary>
-      <TerminalChat initialPreference={initialPreference} skipPermissions={skipPermissions} />
+      <TerminalChat initialPreference={initialPreference} skipPermissions={skipPermissions} confirmCritical={confirmCritical} />
     </ErrorBoundary>
   );
 }
@@ -174,12 +174,12 @@ export async function printBanner(initial?: ModelPreference): Promise<void> {
   console.log();
 }
 
-export async function startInkCLI(options: { skipPermissions?: boolean; initialPreference?: ModelPreference } = {}): Promise<void> {
+export async function startInkCLI(options: { skipPermissions?: boolean; confirmCritical?: boolean; initialPreference?: ModelPreference } = {}): Promise<void> {
 
   // Print banner BEFORE Ink starts - it stays fixed at the top
   await printBanner(options.initialPreference);
 
-  const { waitUntilExit } = render(<App initialPreference={options.initialPreference} skipPermissions={options.skipPermissions} />, {
+  const { waitUntilExit } = render(<App initialPreference={options.initialPreference} skipPermissions={options.skipPermissions} confirmCritical={options.confirmCritical} />, {
     patchConsole: true,  // Prevent console.log during session from mixing with Ink
     // The input handler owns first-press cancellation and second-press exit.
     // Ink's default exit bypasses the handler and active-turn cleanup.

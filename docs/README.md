@@ -36,7 +36,7 @@ provider backends, and a small, tested command surface.
 | `/doctor` | Local provider health; `--probe` checks live discovery |
 | `/model [name]` | Browse or switch models |
 | `/provider [name]` | Switch provider |
-| `/mode [plan\|hybrid\|work\|auto]` | Switch operating mode |
+| `/mode [plan\|hybrid\|work\|auto-safe\|auto]` | Switch operating mode |
 | `/loop "<prompt>"` | Run an autonomous agent loop |
 | `/compact` | Compress conversation context |
 | `/undo` | Revert the last change |
@@ -52,7 +52,7 @@ provider backends, and a small, tested command surface.
 | Key | Action |
 |-----|--------|
 | `Tab` | Complete commands and paths |
-| `Shift+Tab` | Cycle mode (plan -> hybrid -> work -> auto) |
+| `Shift+Tab` | Cycle mode (plan -> hybrid -> work -> auto-safe -> auto) |
 | `Up` / `Down` | Navigate input history |
 | `Ctrl+C` | Cancel the current operation |
 | `Esc` | Dismiss a picker or modal |

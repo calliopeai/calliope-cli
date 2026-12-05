@@ -70,22 +70,27 @@ Override one turn, including its retries and tool continuations. Queued messages
 retain separate choices; these overrides never become saved defaults. See
 [Model preferences](model-preferences.md) for precedence, bounds and recovery.
 
-### `/mode [plan|hybrid|work|auto]`
+### `/mode [plan|hybrid|work|auto-safe|auto]`
 Switch operating mode. With no argument, prints the current mode. Press
-`Shift+Tab` to cycle modes (`auto` → `plan` → `hybrid` → `work` → `auto`).
+`Shift+Tab` to cycle modes (`plan` → `hybrid` → `work` → `auto-safe` → `auto` → `plan`).
 ```
 /mode plan
 /mode work
+/mode auto-safe
 /mode auto
 ```
 - `plan` — chat and planning only, read-only tools only
 - `hybrid` — plan before complex work, then execute with confirmation prompts
 - `work` — execute directly and ask before high/critical-risk tools
+- `auto-safe` — execute directly without prompts for non-critical tools, and ask
+  before critical-risk operations (`git push --force`, `git reset --hard`,
+  `rm -rf`, sensitive system paths)
 - `auto` — execute directly without per-tool prompts (default);
   project policy, scope, sandbox and orchestration authority still apply
 
-`/auto on|off` is the short form. `/permissions off|on` controls the same
-session setting; the other `/permissions` subcommands inspect saved grants.
+`/auto on|safe|off` is the short form. `/permissions off|critical|on` controls
+the same session setting; the other `/permissions` subcommands inspect saved
+grants.
 
 ## Conversation
 

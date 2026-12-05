@@ -22,8 +22,8 @@ MUTATING_TOOLS.add('artifact');
 export interface PermissionContext {
   cwd: string;
   mode?: Mode;
-  /** Explicit client defaults: terminal risk toggle, headless none, ACP mutations. */
-  confirmation: 'none' | 'risk' | 'mutating' | 'interactive';
+  /** Explicit client defaults: terminal auto/critical/risk/interactive, headless none, ACP mutations. */
+  confirmation: 'none' | 'critical' | 'risk' | 'mutating' | 'interactive';
   sessionId?: string;
   approvals?: ApprovalStore;
   signal?: AbortSignal;
@@ -73,6 +73,7 @@ export async function resolvePermission(call: ToolCall, context: PermissionConte
     const risk = assessToolRisk(call);
     const needsConfirmation = context.confirmation === 'interactive' ? ['medium', 'high', 'critical'].includes(risk.level)
       : context.confirmation === 'risk' ? call.name !== 'think' && requiresConfirmation(risk, false)
+      : context.confirmation === 'critical' ? call.name !== 'think' && requiresConfirmation(risk, true)
       : context.confirmation === 'mutating' && (MUTATING_TOOLS.has(call.name) || risk.requiresConfirmation);
     const denied = await gates(); if (denied) return denied;
     if (needsConfirmation) {

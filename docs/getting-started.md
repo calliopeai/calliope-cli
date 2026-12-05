@@ -84,28 +84,30 @@ applies them. Work and hybrid modes ask for confirmation on risky operations.
 
 ## Modes
 
-Calliope has four modes. It starts in `auto`.
+Calliope has five modes. It starts in `auto`.
 
 | Mode | Behavior |
 |------|----------|
 | `auto` | Executes directly without per-tool prompts. Default. |
+| `auto-safe` | Executes non-critical tools automatically; prompts before critical-risk operations only. |
 | `plan` | Chat and planning only; read-only tools only. Good for exploring. |
 | `hybrid` | Plans before complex work, then executes with confirmation prompts. |
 | `work` | Executes directly and asks before high/critical-risk tools. |
 
 Switch with `/mode <name>`, or press `Shift+Tab` to cycle. Start with
-`--confirm` (or `--no-auto`) if you want per-tool confirmation prompts from the
-start, or switch to plan mode when you want to think through an approach before
-any files change:
+`--auto-safe` (`--confirm-critical`) to prompt only on critical operations,
+start with `--confirm` (`--no-auto`) if you want per-tool confirmation prompts
+from the start, or switch to plan mode when you want to think through an
+approach before any files change:
 
 ```
 /mode plan
 How should I structure the auth module?
 ```
 
-`/auto on|off` and `/permissions off|on` toggle confirmation prompts for the
-current session. Policy, project scope, sandbox and orchestration authority
-checks still apply.
+`/auto on|safe|off` and `/permissions off|critical|on` toggle confirmation
+prompts for the current session. Policy, project scope, sandbox and
+orchestration authority checks still apply.
 
 ## Key commands
 
@@ -155,6 +157,9 @@ as standing context. Create one and add notes:
     --reset         clear all configuration
 -g, --god-mode      run tools without confirmation prompts (default)
     --auto          start the interactive REPL in auto mode (default)
+    --auto-safe     auto mode, prompting (or denying in headless) on critical-risk operations
+    --confirm-critical  alias for --auto-safe
+    --allow-critical    explicitly allow critical-risk operations (overrides --auto-safe)
     --confirm       require confirmation prompts for risky/mutating tools
     --no-auto       alias for --confirm (start in hybrid mode with prompts)
     --headless      non-interactive mode (auto-detected when piped)
