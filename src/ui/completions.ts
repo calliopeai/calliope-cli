@@ -158,9 +158,9 @@ export function getSmartCommandSuggestions(ctx: CommandSuggestionContext): strin
 
   // Mode-specific suggestions
   if (currentMode === 'plan') {
-    prioritized.push('/mode hybrid', '/mode work');
+    prioritized.push('/mode auto', '/mode work', '/mode hybrid');
   } else if (currentMode === 'work') {
-    prioritized.push('/mode hybrid', '/mode plan');
+    prioritized.push('/mode plan', '/mode hybrid');
   }
 
   // Add recent commands (deduplicated)

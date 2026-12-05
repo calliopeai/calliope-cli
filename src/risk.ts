@@ -13,6 +13,7 @@ const SHELL_PATTERNS: Record<RiskLevel, RegExp[]> = {
   none: [], // Shell commands are never 'none' risk
   
   low: [
+    /^cd(\s|$)/,
     /^ls(\s|$)/,
     /^cat\s/,
     /^head\s/,
@@ -171,13 +172,85 @@ const CRITICAL_PATHS = [
   '~/.config',
 ];
 
+const RISK_RANK: Record<RiskLevel, number> = {
+  none: 0,
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+};
+
+function normalizeShellSegment(segment: string): string {
+  let cmd = segment.trim();
+  while (cmd.startsWith('(') || cmd.startsWith('{')) {
+    cmd = cmd.slice(1).trim();
+  }
+  while (cmd.endsWith(')') || cmd.endsWith('}')) {
+    cmd = cmd.slice(0, -1).trim();
+  }
+  // Strip leading env-var assignments: FOO=bar BAZ="qux" command ...
+  cmd = cmd.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, '');
+  return cmd.trim();
+}
+
 /**
- * Assess risk level for a shell command
+ * Quote-aware splitter for compound shell commands (&&, ||, ;, |, newline,
+ * standalone background &). Preserves fd redirections like 2>&1 and &>.
  */
-export function assessShellRisk(command: string): RiskAssessment {
-  const trimmed = command.trim();
-  
-  // Check for critical patterns first
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) {
+        current += command[++i]!;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      current += ch + command[++i]!;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    const next = command[i + 1];
+    const prev = i > 0 ? command[i - 1] : '';
+    if (ch === ';' || ch === '\n') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if (ch === '&' && prev !== '>' && prev !== '<' && next !== '>') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function checkCriticalShellPatterns(trimmed: string): RiskAssessment | null {
   for (const pattern of SHELL_PATTERNS.critical) {
     if (pattern.test(trimmed)) {
       return {
@@ -187,12 +260,10 @@ export function assessShellRisk(command: string): RiskAssessment {
       };
     }
   }
-  
-  // Check for critical paths
+
   for (const criticalPath of CRITICAL_PATHS) {
     const expandedPath = criticalPath.replace('~', process.env.HOME || '');
     if (trimmed.includes(expandedPath) || trimmed.includes(criticalPath)) {
-      // Only elevate if it's a write operation
       if (/\b(rm|mv|cp|chmod|chown|write|echo.*>)\b/.test(trimmed)) {
         return {
           level: 'critical',
@@ -202,7 +273,16 @@ export function assessShellRisk(command: string): RiskAssessment {
       }
     }
   }
-  
+
+  return null;
+}
+
+function assessSingleShellSegment(segment: string): RiskAssessment {
+  const trimmed = normalizeShellSegment(segment);
+
+  const critical = checkCriticalShellPatterns(trimmed);
+  if (critical) return critical;
+
   // Check high risk
   for (const pattern of SHELL_PATTERNS.high) {
     if (pattern.test(trimmed)) {
@@ -213,7 +293,7 @@ export function assessShellRisk(command: string): RiskAssessment {
       };
     }
   }
-  
+
   // Check medium risk
   for (const pattern of SHELL_PATTERNS.medium) {
     if (pattern.test(trimmed)) {
@@ -224,7 +304,7 @@ export function assessShellRisk(command: string): RiskAssessment {
       };
     }
   }
-  
+
   // Check low risk
   for (const pattern of SHELL_PATTERNS.low) {
     if (pattern.test(trimmed)) {
@@ -235,7 +315,7 @@ export function assessShellRisk(command: string): RiskAssessment {
       };
     }
   }
-  
+
   // Default to high-with-confirmation for unknown commands (allowlist-by-default).
   // Anything not explicitly enumerated above could be destructive, so prompt
   // unless god mode is on.
@@ -244,6 +324,40 @@ export function assessShellRisk(command: string): RiskAssessment {
     reason: 'Unknown command - requires confirmation',
     requiresConfirmation: true,
   };
+}
+
+/**
+ * Assess risk level for a shell command (evaluates cross-separator critical
+ * patterns on the full command and takes the maximum risk across compound
+ * sub-commands).
+ */
+export function assessShellRisk(command: string): RiskAssessment {
+  const trimmed = command.trim();
+
+  // Check full-command critical patterns first (catches cross-pipe patterns like curl ... | bash)
+  const fullCritical = checkCriticalShellPatterns(trimmed);
+  if (fullCritical) return fullCritical;
+
+  const segments = splitShellSegments(trimmed)
+    .map(normalizeShellSegment)
+    .filter(Boolean);
+  if (segments.length <= 1) {
+    return assessSingleShellSegment(segments[0] ?? trimmed);
+  }
+
+  let highest = assessSingleShellSegment(segments[0]!);
+  for (let i = 1; i < segments.length; i++) {
+    const candidate = assessSingleShellSegment(segments[i]!);
+    if (
+      RISK_RANK[candidate.level] > RISK_RANK[highest.level] ||
+      (RISK_RANK[candidate.level] === RISK_RANK[highest.level] &&
+        candidate.requiresConfirmation &&
+        !highest.requiresConfirmation)
+    ) {
+      highest = candidate;
+    }
+  }
+  return highest;
 }
 
 /**

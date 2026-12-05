@@ -155,7 +155,7 @@ it('applies the current session mode when a queued turn starts without changing 
   const pending = controller.input.onSubmitMessage('First');
   await vi.waitFor(() => expect(requests).toHaveLength(1));
   controller.input.onQueueMessage('/once --provider xai --model xai-live -- Queued');
-  controller.input.onCycleMode(); controller.input.onCycleMode();
+  controller.input.onCycleMode(); controller.input.onCycleMode(); controller.input.onCycleMode();
   await vi.waitFor(() => expect(controller.input.currentMode).toBe('plan'));
   release!(); await pending;
   expect(requests.map(request => request.model)).toEqual(['deepseek-live', 'xai-live']);

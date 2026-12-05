@@ -56,13 +56,13 @@ Browse the current provider's models with `/model`. See [Providers](./providers.
 Four operating modes control how much the agent does on its own:
 
 - `plan` — inspect the project and propose a plan; read-only tools can run.
-- `hybrid` — plan before complex work, then execute (default).
-- `work` — execute directly and confirm risky or mutating tools.
-- `auto` — execute directly without per-tool prompts for the current session.
+- `hybrid` — plan before complex work, then execute with confirmation prompts.
+- `work` — execute directly and confirm high/critical-risk tools.
+- `auto` — execute directly without per-tool prompts (default).
 
-Switch with `/mode <name>` or cycle the confirmation-enabled modes with
-`Shift+Tab`. Auto mode continues to enforce project policy, scope, sandbox and
-orchestration authority.
+Switch with `/mode <name>` or cycle modes with `Shift+Tab`. Pass `--confirm` or
+`--no-auto` at startup to require confirmation prompts. Auto mode continues to
+enforce project policy, scope, sandbox and orchestration authority.
 
 ## Sandboxing
 
