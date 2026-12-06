@@ -267,6 +267,7 @@ Conversation
   /kg search|graph           Knowledge graph
   /improve history|propose|run|rollback [--run <id>]  Bounded improvement cycles
   /orchestrate <goal>        Plan, review and run within one goal budget
+  /orchestrate fanout [--workers 1..8] <goal>  Parallel worker fan-out shorthand
   /orchestrate <goal> --worker-provider NAME --worker-model ID --reviewer-provider NAME --reviewer-model ID --attempts 1..4
   /orchestrate <goal> --supervise --isolation-image sha256:ID --principle robustness
     --controller-provider NAME --controller-model ID [--supervision-reviewer-provider NAME --supervision-reviewer-model ID]
@@ -280,6 +281,7 @@ Conversation
   /run retry|accept <id> <task> Retry work or accept recorded evidence
   /run status|approve|cancel <id>  Inspect or review a prepared run
   /agents hud agents|workflows|off  Choose compact live progress
+  /agents fanout [--workers 1..8] <goal>  Parallel worker fan-out (alias for /orchestrate fanout)
   /agents [tree] [run-id]      Inspect declared agents
   /agents stop|retry <agent> --run <id>  Control a bounded agent
   /agents spawn <children.json> --run <id>  Review and execute bounded children
@@ -340,7 +342,9 @@ File references: @filename, ./path, /absolute/path`;
     case '/orchestrate': {
       const { runGoalCommand } = await import('../goals/index.js');
       const { parseOrchestrationArgs } = await import('../orchestration/index.js');
-      await runGoalCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', ...(ctx.provider?{preference:{provider:ctx.provider,...(ctx.model?{model:ctx.model}:{})}}:{}), approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write:text=>ctx.addMessage('system',text.trimEnd()) });
+      const goalArgs = parseOrchestrationArgs(cmd.slice(parts[0]!.length));
+      if (goalArgs[0] === 'fanout') ctx.setWorkflowHudMode?.('agents');
+      await runGoalCommand(goalArgs, { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', ...(ctx.provider?{preference:{provider:ctx.provider,...(ctx.model?{model:ctx.model}:{})}}:{}), approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write:text=>ctx.addMessage('system',text.trimEnd()) });
       break;
     }
     case '/run':
@@ -348,6 +352,12 @@ File references: @filename, ./path, /absolute/path`;
     case '/tasks': {
       const { runOrchestrationCommand, parseOrchestrationArgs } = await import('../orchestration/index.js');
       if(command==='/agents'&&parts[1]==='hud'){const mode=parts[2]??'agents';if(parts.length>3||!['agents','workflows','off'].includes(mode)){ctx.addMessage('error','Usage: /agents hud agents|workflows|off');return;}ctx.setWorkflowHudMode?.(mode as import('./workflow-progress.js').WorkflowHudMode);ctx.addMessage('system',`Workflow HUD: ${mode}.`);return;}
+      if(command==='/agents'&&parts[1]==='fanout'){
+        const { runGoalCommand } = await import('../goals/index.js');
+        ctx.setWorkflowHudMode?.('agents');
+        await runGoalCommand(parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', ...(ctx.provider?{preference:{provider:ctx.provider,...(ctx.model?{model:ctx.model}:{})}}:{}), approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write:text=>ctx.addMessage('system',text.trimEnd()) });
+        break;
+      }
       await runOrchestrationCommand(command.slice(1) as 'run' | 'agents' | 'tasks', parseOrchestrationArgs(cmd.slice(parts[0]!.length)), { onProgress:ctx.onWorkflowProgress, cwd: getActiveProjectDir(ctx), signal: ctx.signal, mode: ctx.mode, source: 'repl', approvals:ctx.approvals,confirmation:ctx.confirmMode?'mutating':ctx.confirmCritical?'critical':'none',approve:ctx.approve?(decision,signal)=>ctx.approve!(decision,signal??ctx.signal):undefined,write: text => ctx.addMessage('system', text.trimEnd()) });
       break;
     }
