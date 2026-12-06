@@ -464,6 +464,18 @@ export async function handleCommand(cmd: string, ctx: CommandContext): Promise<v
         statusMsg += `\nBudget: ${parts.join(' | ')}`;
       }
 
+      // Show telemetry status when OTel / Prometheus is active.
+      const { telemetry } = await import('../telemetry/runtime.js');
+      const tel = telemetry.getStatus();
+      if (tel.enabled) {
+        const telParts: string[] = [];
+        if (tel.tracesEndpoint) telParts.push(`otlp:${tel.tracesEndpoint}`);
+        if (tel.metricsServerUrl) telParts.push(`metrics:${tel.metricsServerUrl}`);
+        if (tel.pushgatewayUrl) telParts.push(`pushgateway:${tel.pushgatewayUrl}`);
+        if (tel.activeTraceId) telParts.push(`trace:${tel.activeTraceId}`);
+        statusMsg += `\nTelemetry: active (${tel.serviceName})${telParts.length ? ' | ' + telParts.join(' | ') : ''}`;
+      }
+
       ctx.addMessage('system', statusMsg);
       break;
     }
