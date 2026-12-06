@@ -134,6 +134,7 @@ export interface CommandContext {
   // State setters
   setProvider: (p: LLMProvider) => void;
   setModel: (m: string | undefined) => void;
+  onRoute?: (decision: import('../routing/types.js').RoutingDecision | undefined) => void;
   setMode: (m: Mode | ((prev: Mode) => Mode)) => void;
   setConfirmMode: (enabled: boolean) => void;
   setConfirmCritical?: (enabled: boolean) => void;

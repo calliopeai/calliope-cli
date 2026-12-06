@@ -18,10 +18,12 @@ import type { SessionInfo } from '../types.js';
 
 export function ModelSelector({
   models,
+  provider,
   onSelect,
   onCancel
 }: {
   models: ModelInfo[];
+  provider?: LLMProvider;
   onSelect: (model: string) => void;
   onCancel: () => void;
 }) {
@@ -37,9 +39,11 @@ export function ModelSelector({
     else if (key.escape || input === 'q') onCancel();
   });
 
+  const providerLabel = provider ? ` for ${provider}` : '';
+
   return (
     <Box flexDirection="column" marginY={1}>
-      <Text color={getInkColor('system')}>Select model (↑/↓ navigate, Enter select, Esc cancel):</Text>
+      <Text color={getInkColor('system')}>Select model{providerLabel} (↑/↓ navigate, Enter select, Esc cancel):</Text>
       {visible.map((model, i) => {
         const globalIndex = start + i;
         const isSelected = globalIndex === index;
