@@ -33,11 +33,12 @@ export async function handleModelCommand(command: string, ctx: CommandContext): 
       return;
     }
     if (verb === '/model' && (!arg || arg === 'list')) {
-      ctx.addMessage('system', `Fetching models for ${ctx.actualProvider}...`);
+      const targetProvider = ctx.provider && ctx.provider !== 'auto' ? ctx.provider : ctx.actualProvider;
+      ctx.addMessage('system', `Fetching models for ${targetProvider}...`);
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000);
-      const models = await getAvailableModels(ctx.actualProvider, { signal, throwOnError: true });
+      const models = await getAvailableModels(targetProvider, { signal, throwOnError: true });
       throwIfCancelled(signal);
-      if (!models.length) throw new Error(`No models found for ${ctx.actualProvider}. Check /doctor provider ${ctx.actualProvider} --probe.`);
+      if (!models.length) throw new Error(`No models found for ${targetProvider}. Check /doctor provider ${targetProvider} --probe.`);
       ctx.setAvailableModels(models); ctx.setModalMode('model');
       return;
     }
@@ -45,12 +46,13 @@ export async function handleModelCommand(command: string, ctx: CommandContext): 
       : { provider: ctx.provider ?? ctx.actualProvider, model: arg! };
     const decision = await validateSelection(choice, ctx.llmMessages.current, { signal: ctx.signal, runlog: log });
     throwIfCancelled(ctx.signal);
-    if (verb === '/provider') { ctx.setProvider(choice.provider); ctx.setModel(undefined); }
-    else ctx.setModel(arg);
+    if (verb === '/provider') { ctx.setProvider(choice.provider); ctx.setModel(undefined); ctx.onRoute?.(decision); }
+    else { ctx.setModel(arg); ctx.onRoute?.(decision); }
     const detail = isNotableRoutingDecision(decision) ? `\n${formatRoutingDecision(decision)}` : decision.selected ? ` → ${decision.selected.provider}/${decision.selected.model}` : '';
     ctx.addMessage('system', `${verb === '/provider' ? 'Provider' : 'Model'}: ${arg} (session only; /defaults save persists for this project)${detail}`);
   } catch (error) {
     throwIfCancelled(ctx.signal);
-    ctx.addMessage('error', `${verb} (${ctx.provider ?? ctx.actualProvider}): ${error instanceof Error ? error.message : 'Model control failed'}. Use /doctor for diagnostics.`);
+    const msg = (error instanceof Error ? error.message : 'Model control failed').replace(/\.+$/, '');
+    ctx.addMessage('error', `${verb} (${ctx.provider && ctx.provider !== 'auto' ? ctx.provider : ctx.actualProvider}): ${msg}. Use /doctor for diagnostics.`);
   } finally { await log.flush(); }
 }

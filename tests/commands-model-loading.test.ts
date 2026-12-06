@@ -471,3 +471,37 @@ it('routes /loop stop through active-turn cancellation and refuses an overlappin
   expect(ctx.cancelActiveTurn).toHaveBeenCalledTimes(1);
   expect(ctx.loopCancelledRef.current).toBe(true);
 });
+
+describe('/model after switching providers (stale route guard)', () => {
+  it('fetches models for explicit ctx.provider even when ctx.actualProvider holds a stale previous provider', async () => {
+    mockGetAvailableModels.mockResolvedValue([
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', provider: 'google', contextWindow: 1000000 },
+    ]);
+    const ctx = makeCtx('google');
+    // Simulate stale lastRoute from an earlier Fireworks turn leaking into actualProvider
+    ctx.provider = 'google';
+    ctx.actualProvider = 'fireworks';
+
+    await handleCommand('/model', ctx);
+
+    expect(mockGetAvailableModels).toHaveBeenCalledWith(
+      'google',
+      expect.objectContaining({ throwOnError: true }),
+    );
+    const sysMsgs = getMessages(ctx).filter(m => m.type === 'system').map(m => m.content);
+    expect(sysMsgs.some(m => m.includes('Fetching models for google'))).toBe(true);
+    expect(sysMsgs.some(m => m.includes('fireworks'))).toBe(false);
+    expect(ctx.setModalMode).toHaveBeenCalledWith('model');
+  });
+
+  it('does not emit double periods when model control error ends with a period', async () => {
+    mockGetAvailableModels.mockRejectedValue(new Error('No eligible discovered model explicitly.'));
+    const ctx = makeCtx('openai');
+
+    await handleCommand('/model', ctx);
+
+    const err = getMessages(ctx).find(m => m.type === 'error')?.content ?? '';
+    expect(err).toContain('/model (openai)');
+    expect(err).not.toContain('..');
+  });
+});
