@@ -116,6 +116,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
   const [workflowHudMode,setWorkflowHudMode]=useState<WorkflowHudMode>('agents');
   const onWorkflowProgress=useCallback((progress:CoordinatorProgress)=>{const next=workflowSnapshot(progress);setWorkflows(previous=>retainWorkflows(previous,next));},[]);
   const [lastRoute, setLastRoute] = useState<RoutingDecision>();
+  const [isRunningTurn, setIsRunningTurn] = useState(false);
   const { loopActive, loopCancelledRef, setLoopActive } = loop;
 
   // -- Long-lived refs ------------------------------------------------------
@@ -150,7 +151,10 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     providerErrorMessage = err instanceof Error ? err.message : String(err);
     actualProvider = err instanceof ProviderUnavailableError ? err.provider : 'auto';
   }
-  const matchingRoute = lastRoute?.selected && (isProcessing || lastRoute.requested.provider === provider && lastRoute.requested.model === (model ?? null)) ? lastRoute.selected : undefined;
+  // Only let lastRoute override actualProvider/actualModel during an active
+  // inference turn (e.g. /once override) or when it matches the current
+  // session provider/model — never let a stale route hijack /model list.
+  const matchingRoute = lastRoute?.selected && (isRunningTurn || lastRoute.requested.provider === provider && lastRoute.requested.model === (model ?? null)) ? lastRoute.selected : undefined;
   if (matchingRoute) actualProvider = matchingRoute.provider;
   const actualModel = matchingRoute?.model || model || DEFAULT_MODELS[actualProvider];
   const isModalActive = modal.hasRenderableModal || approval.pending !== null;
@@ -270,32 +274,37 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
   agentContextRef.current = buildAgentContext;
 
   const runSubmission = useCallback(async (first: Submission, signal: AbortSignal, modeOverride?: Mode) => {
-    const outcome = await drainSubmissions(first, {
-      signal,
-      next: () => {
-        const next = queuedMessagesRef.current[0];
-        if (next) { setQueuedMessages(previous => previous.slice(1)); setEditingQueueIndex(null); }
-        return next;
-      },
-      run: async submission => {
-        const activeCwd = sessionRef.current?.projectPath ?? process.cwd();
-        const { text, files } = parseFileReferences(submission.prompt, activeCwd);
-        addMessage('user', files.length ? `${text}\nAttached: ${formatFileInfo(files)}` : submission.prompt);
-        let content: MessageContent = submission.prompt;
-        if (files.length) {
-          // Retain attached images; the shared router validates discovered vision
-          // support before inference instead of a static provider-name guess.
-          const prepared = processFilesForMessage(text || submission.prompt, files, true);
-          content = prepared.content;
-          for (const warning of prepared.warnings) addMessage('system', warning);
-        }
-        if (fleetActive()) fleetPostMessage(text || submission.prompt);
-        return runAgentImpl({ ...agentContextRef.current(), signal, ...(submission.id === first.id && modeOverride ? { mode: modeOverride } : {}), provider: submission.selection.provider,
-          model: submission.selection.model, preferenceSources: submission.selection.sources }, content);
-      },
-    });
-    if (outcome === 'limit' && queuedMessagesRef.current.length) addMessage('system', 'Processed 100 turns; remaining queued work is paused. Submit a new turn to continue.');
-    return outcome === 'empty';
+    setIsRunningTurn(true);
+    try {
+      const outcome = await drainSubmissions(first, {
+        signal,
+        next: () => {
+          const next = queuedMessagesRef.current[0];
+          if (next) { setQueuedMessages(previous => previous.slice(1)); setEditingQueueIndex(null); }
+          return next;
+        },
+        run: async submission => {
+          const activeCwd = sessionRef.current?.projectPath ?? process.cwd();
+          const { text, files } = parseFileReferences(submission.prompt, activeCwd);
+          addMessage('user', files.length ? `${text}\nAttached: ${formatFileInfo(files)}` : submission.prompt);
+          let content: MessageContent = submission.prompt;
+          if (files.length) {
+            // Retain attached images; the shared router validates discovered vision
+            // support before inference instead of a static provider-name guess.
+            const prepared = processFilesForMessage(text || submission.prompt, files, true);
+            content = prepared.content;
+            for (const warning of prepared.warnings) addMessage('system', warning);
+          }
+          if (fleetActive()) fleetPostMessage(text || submission.prompt);
+          return runAgentImpl({ ...agentContextRef.current(), signal, ...(submission.id === first.id && modeOverride ? { mode: modeOverride } : {}), provider: submission.selection.provider,
+            model: submission.selection.model, preferenceSources: submission.selection.sources }, content);
+        },
+      });
+      if (outcome === 'limit' && queuedMessagesRef.current.length) addMessage('system', 'Processed 100 turns; remaining queued work is paused. Submit a new turn to continue.');
+      return outcome === 'empty';
+    } finally {
+      setIsRunningTurn(false);
+    }
   }, [addMessage, setQueuedMessages, setEditingQueueIndex]);
 
   const runAgent = useCallback(async (submission: Submission, modeOverride?: Mode) => {
@@ -303,12 +312,17 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
   }, [runSubmission]);
 
   const runLoop = useCallback(async (prompt: string, maxIter: number, completionPromise?: string) => {
-    await turnController.current.run(signal => runLoopImpl({ ...buildAgentContext(), signal, afterLoopTurn: async () => {
-      const next = queuedMessagesRef.current[0];
-      if (!next) return true;
-      setQueuedMessages(previous => previous.slice(1)); setEditingQueueIndex(null);
-      return runSubmission(next, signal);
-    } }, prompt, maxIter, completionPromise));
+    setIsRunningTurn(true);
+    try {
+      await turnController.current.run(signal => runLoopImpl({ ...buildAgentContext(), signal, afterLoopTurn: async () => {
+        const next = queuedMessagesRef.current[0];
+        if (!next) return true;
+        setQueuedMessages(previous => previous.slice(1)); setEditingQueueIndex(null);
+        return runSubmission(next, signal);
+      } }, prompt, maxIter, completionPromise));
+    } finally {
+      setIsRunningTurn(false);
+    }
   }, [buildAgentContext, runSubmission, setQueuedMessages, setEditingQueueIndex]);
 
   const handleFleetInstruction = useCallback((instruction: string) => {
@@ -337,7 +351,10 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     queuedMessages: queuedMessages.map(message => message.text), debugEnabled: isDebugEnabled(), modalMode: modal.modalMode,
     ledger: ledgerRef.current,
 
-    setProvider, setModel, setMode, setConfirmMode: modelState.setConfirmMode, setConfirmCritical: modelState.setConfirmCritical,
+    setProvider: (p: LLMProvider) => { setLastRoute(undefined); setProvider(p); },
+    setModel: (m: string | undefined) => { setLastRoute(undefined); setModel(m); },
+    onRoute: setLastRoute,
+    setMode, setConfirmMode: modelState.setConfirmMode, setConfirmCritical: modelState.setConfirmCritical,
     setMessages,
     setStats: stats.setStats,
     setModalMode: modal.setModalMode as (m: string) => void,
@@ -646,6 +663,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
   const resetSession = useCallback(() => {
     approval.cancel();
     setWorkflows([]);
+    setLastRoute(undefined);
     proc.reset();
     transcript.reset();
     stats.reset();
@@ -700,7 +718,9 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     pendingApproval: approval.pending,
     onApprovalAnswer: handleApprovalAnswer,
     modalMode: approval.pending ? 'confirm' : modal.modalMode,
-    availableModels: modal.availableModels, onModelSelect: handleModelSelect, onModalCancel: handleModalCancel,
+    availableModels: modal.availableModels,
+    modelProvider: provider !== 'auto' ? provider : actualProvider,
+    onModelSelect: handleModelSelect, onModalCancel: handleModalCancel,
     availableSessions: modal.availableSessions, onSessionSelect: handleSessionSelect, onSessionDelete: handleSessionDelete,
     latestVersion: modal.latestVersion, onUpgradeConfirm: handleUpgradeConfirm,
     previousSession: modal.previousSession, onSessionResume: handleSessionResume, onSessionResumeNew: handleSessionResumeNew,

@@ -27,6 +27,7 @@ export interface ModalHostProps {
   modalMode: ModalMode;
   // Model selector
   availableModels: ModelInfo[];
+  modelProvider?: import('../../types.js').LLMProvider;
   onModelSelect: (model: string) => void;
   onModalCancel: () => void;
   // Session selector
@@ -72,6 +73,7 @@ function ModalHostInner(props: ModalHostProps) {
     return (
       <ModelSelector
         models={props.availableModels}
+        provider={props.modelProvider}
         onSelect={props.onModelSelect}
         onCancel={props.onModalCancel}
       />
