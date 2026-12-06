@@ -710,7 +710,9 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     onQueueMessage: handleQueueMessage, onEditQueuedMessage: handleEditQueuedMessage,
     onSetEditingQueueIndex: setEditingQueueIndex, onDirectSend: handleDirectSend,
     onEscape: handleEscape, onExit: handleExit, onCycleMode: cycleMode,
-    currentMode: mode, contextPercentage, cwd: process.cwd(),
+    currentMode: mode,
+    activeProvider: provider !== 'auto' ? provider : actualProvider,
+    contextPercentage, cwd: process.cwd(),
   };
 
   const modalProps: ModalHostProps = {
