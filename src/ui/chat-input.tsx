@@ -13,6 +13,7 @@ import type { Mode } from '../types.js';
 import { getInkColor } from '../hud/api.js';
 import { Separator } from './components.js';
 import { handleChatInputKey } from './chat-input-keys.js';
+import { COMMAND_DESCRIPTIONS } from './completions.js';
 
 // ============================================================================
 // ChatInput Component
@@ -161,16 +162,31 @@ export function ChatInput({
     : 'calliope>';
   const displayValue = valueRef.current;
   const cursorPos = Math.max(0, Math.min(cursorRef.current, displayValue.length));
+  const termWidth = process.stdout.columns || 80;
+  const placeholder = termWidth >= 84
+    ? 'Ask anything · @file · /help · Shift+Tab mode'
+    : 'Ask anything · /help';
+  const topSuggestion = suggestions?.[0];
+  const topDescription = topSuggestion?.startsWith('/')
+    ? COMMAND_DESCRIPTIONS[topSuggestion] ?? COMMAND_DESCRIPTIONS[topSuggestion.split(' ')[0]!]
+    : undefined;
 
   return (
     <Box flexDirection="column">
       <Separator />
       {/* Suggestions display */}
       {suggestions && suggestions.length > 0 && (
-        <Box>
-          <Text dimColor>Tab: </Text>
-          <Text color={getInkColor('secondary')}>{suggestions.slice(0, 5).join('  ')}</Text>
-          {suggestions.length > 5 && <Text dimColor>  (+{suggestions.length - 5} more)</Text>}
+        <Box flexDirection="column">
+          <Box>
+            <Text dimColor>Tab: </Text>
+            <Text color={getInkColor('secondary')}>{suggestions.slice(0, 5).join('  ')}</Text>
+            {suggestions.length > 5 && <Text dimColor>  (+{suggestions.length - 5} more)</Text>}
+          </Box>
+          {topDescription && (
+            <Box>
+              <Text dimColor>     {topSuggestion} — {topDescription}</Text>
+            </Box>
+          )}
         </Box>
       )}
       {/* Queue indicator */}
@@ -185,6 +201,9 @@ export function ChatInput({
         <Text>{displayValue.slice(0, cursorPos)}</Text>
         {!disabled && <Text color={promptColor}>▌</Text>}
         <Text>{displayValue.slice(cursorPos)}</Text>
+        {!disabled && !isProcessing && displayValue.length === 0 && (
+          <Text dimColor> {placeholder}</Text>
+        )}
       </Box>
     </Box>
   );

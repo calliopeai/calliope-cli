@@ -16,7 +16,12 @@ import { useInput } from 'ink';
 import * as fs from 'fs';
 import type { Mode } from '../../types.js';
 import { ChatInput } from '../chat-input.js';
-import { extractAtMention, getWorkspaceFileMentions, PATH_COMMANDS } from '../completions.js';
+import {
+  extractAtMention,
+  getLiveSlashSuggestions,
+  getWorkspaceFileMentions,
+  PATH_COMMANDS,
+} from '../completions.js';
 import { probeRender } from './render-probe.js';
 
 export interface InputRegionProps {
@@ -89,11 +94,20 @@ function InputRegionInner(props: InputRegionProps) {
     if (mention) {
       const matches = getWorkspaceFileMentions(mention.query, cwd);
       setSuggestions(matches);
-    } else if (!newValue || !newValue.startsWith('/')) {
+    } else if (newValue.startsWith('/') && !isProcessing) {
+      const matches = getLiveSlashSuggestions(newValue, {
+        hasGitRepo,
+        contextPercentage,
+        currentMode,
+        recentCommands,
+        isProcessing,
+      });
+      setSuggestions(matches);
+    } else {
       setSuggestions(prev => prev.length > 0 ? [] : prev);
     }
     setHistoryIndex(prev => prev === -1 ? prev : -1);
-  }, [cwd]);
+  }, [cwd, hasGitRepo, contextPercentage, currentMode, recentCommands, isProcessing]);
 
   // Tab completion for active `@file` workspace mentions.
   // Non-Tab keystrokes return immediately without touching state so keystroke

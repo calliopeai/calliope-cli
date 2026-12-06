@@ -54,9 +54,8 @@ function StatusBarInner({
   width?: number;
 }) {
   const termWidth = width || process.stdout.columns || 80;
-  const formatTokens = (n: number) => n >= 1000 ? `${(n/1000).toFixed(1)}K` : String(n);
   const formatCost = (c: number) => c < 0.01 ? '<$0.01' : `$${c.toFixed(2)}`;
-  const maxModelLen = termWidth < 80 ? 12 : termWidth < 120 ? 20 : 25;
+  const maxModelLen = termWidth < 80 ? 12 : termWidth < 110 ? 16 : termWidth < 130 ? 22 : 28;
   const displayModel = model.length > maxModelLen ? model.slice(0, maxModelLen - 3) + '...' : model;
   const modeConfig = MODE_CONFIG[mode];
 
@@ -101,11 +100,14 @@ function StatusBarInner({
         {' │ '}
         {provider}:{displayModel}
         {' │ '}
-        <Text color={contextColor}>{formatTokens(contextTokens)}/{formatTokens(contextLimit)}</Text>
+        <Text color={contextColor}>
+          {formatTokenCount(contextTokens)}/{formatTokenCount(contextLimit)}
+          {termWidth >= 120 ? ` (${contextPct}%)` : ''}
+        </Text>
         {isNarrow ? null : <>
           {' │ '}
           {formatTokenCount(stats.inputTokens)}↑ {formatTokenCount(stats.outputTokens)}↓
-          {cachePct > 0 && termWidth >= 110 ? <Text color={successColor}> ({cachePct}% cached)</Text> : null}
+          {cachePct > 0 && termWidth >= 130 ? <Text color={successColor}> ({cachePct}% cached)</Text> : null}
         </>}
         {' │ '}
         {formatCost(stats.cost)}
