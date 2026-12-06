@@ -35,7 +35,6 @@ import type { ModelInfo } from '../model-detection.js';
 import type { Session } from '../storage.js';
 import type { UIMessage, SessionStats, ThinkingState, ConversationSnapshot } from './types.js';
 import { formatHelp, suggestSimilarCommands } from './help.js';
-import { SLASH_COMMANDS } from './completions.js';
 
 // ============================================================================
 // Command registry
@@ -1187,7 +1186,10 @@ Stop a running loop with /loop stop`);
       process.exit(0);
 
     default: {
-      const suggestions = suggestSimilarCommands(command, SLASH_COMMANDS);
+      const visibleCommands = COMMAND_NAMES.filter(
+        c => c !== '/quit' && (c !== '/fleet' || fleetConfigured()),
+      );
+      const suggestions = suggestSimilarCommands(command, visibleCommands);
       const hint = suggestions.length > 0
         ? ` Did you mean ${suggestions.join(' or ')}?`
         : '';
