@@ -9,11 +9,11 @@
 import React from 'react';
 import { Box, Text, useInput } from 'ink';
 import * as fs from 'fs';
-import type { Mode } from '../types.js';
+import type { LLMProvider, Mode } from '../types.js';
 import { getInkColor } from '../hud/api.js';
 import { Separator } from './components.js';
 import { handleChatInputKey } from './chat-input-keys.js';
-import { COMMAND_DESCRIPTIONS } from './completions.js';
+import { getSuggestionDescription } from './completions.js';
 
 // ============================================================================
 // ChatInput Component
@@ -42,6 +42,7 @@ export function ChatInput({
   onNavigateHistory,
   // Smart suggestion context
   currentMode,
+  activeProvider,
   contextPercentage,
   recentCommands,
   hasGitRepo,
@@ -72,6 +73,7 @@ export function ChatInput({
   onNavigateHistory?: (direction: 'up' | 'down') => void;
   // Smart suggestion context
   currentMode?: Mode;
+  activeProvider?: LLMProvider;
   contextPercentage?: number;
   recentCommands?: string[];
   hasGitRepo?: boolean;
@@ -140,6 +142,7 @@ export function ChatInput({
       hasGitRepo,
       contextPercentage,
       currentMode,
+      activeProvider,
       recentCommands,
       onEscape,
       onExit,
@@ -168,7 +171,7 @@ export function ChatInput({
     : 'Ask anything · /help';
   const topSuggestion = suggestions?.[0];
   const topDescription = topSuggestion?.startsWith('/')
-    ? COMMAND_DESCRIPTIONS[topSuggestion] ?? COMMAND_DESCRIPTIONS[topSuggestion.split(' ')[0]!]
+    ? getSuggestionDescription(topSuggestion, activeProvider)
     : undefined;
 
   return (

@@ -14,11 +14,13 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { useInput } from 'ink';
 import * as fs from 'fs';
-import type { Mode } from '../../types.js';
+import type { LLMProvider, Mode } from '../../types.js';
+import * as modelDetection from '../../model-detection.js';
 import { ChatInput } from '../chat-input.js';
 import {
   extractAtMention,
   getLiveSlashSuggestions,
+  getModelCompletions,
   getWorkspaceFileMentions,
   PATH_COMMANDS,
 } from '../completions.js';
@@ -43,6 +45,7 @@ export interface InputRegionProps {
   onExit: () => void;
   onCycleMode: () => void;
   currentMode: Mode;
+  activeProvider?: LLMProvider;
   contextPercentage: number;
   cwd: string;
 }
@@ -53,7 +56,7 @@ function InputRegionInner(props: InputRegionProps) {
   const {
     onSubmitMessage, submitRef, disabled, isProcessing, queuedCount, queuedMessages,
     editingQueueIndex, onQueueMessage, onEditQueuedMessage, onSetEditingQueueIndex,
-    onDirectSend, onEscape, onExit, onCycleMode, currentMode, contextPercentage, cwd,
+    onDirectSend, onEscape, onExit, onCycleMode, currentMode, activeProvider, contextPercentage, cwd,
   } = props;
 
   // Input value is held in a ref for ChatInput's synchronous-paint pattern; the
@@ -62,6 +65,7 @@ function InputRegionInner(props: InputRegionProps) {
   const inputRef = useRef('');
   const [inputVersion, setInputVersion] = useState(0);
   const [suggestions, setSuggestions] = useState<string[]>([]);
+  const warmingProvidersRef = useRef<Set<string>>(new Set());
 
   // Input history for up/down arrow navigation
   const [inputHistory, setInputHistory] = useState<string[]>([]);
@@ -99,15 +103,44 @@ function InputRegionInner(props: InputRegionProps) {
         hasGitRepo,
         contextPercentage,
         currentMode,
+        activeProvider,
         recentCommands,
         isProcessing,
       });
       setSuggestions(matches);
+
+      // If user typed `/model ...` and we don't have cached live models for the
+      // active provider yet, trigger one non-blocking background fetch and refresh
+      // suggestions once models arrive.
+      if (
+        newValue.toLowerCase().startsWith('/model ') &&
+        activeProvider &&
+        activeProvider !== 'auto' &&
+        typeof modelDetection.getDiscoveredModels === 'function' &&
+        typeof modelDetection.getAvailableModels === 'function' &&
+        !modelDetection.getDiscoveredModels(activeProvider)?.length &&
+        !warmingProvidersRef.current.has(activeProvider)
+      ) {
+        warmingProvidersRef.current.add(activeProvider);
+        void modelDetection
+          .getAvailableModels(activeProvider, { signal: AbortSignal.timeout(10000) })
+          .then(() => {
+            if (inputRef.current.toLowerCase().startsWith('/model ')) {
+              setSuggestions(
+                getModelCompletions(activeProvider, inputRef.current.slice('/model '.length), 6),
+              );
+            }
+          })
+          .catch(() => { /* best-effort background warm-up */ })
+          .finally(() => {
+            warmingProvidersRef.current.delete(activeProvider);
+          });
+      }
     } else {
       setSuggestions(prev => prev.length > 0 ? [] : prev);
     }
     setHistoryIndex(prev => prev === -1 ? prev : -1);
-  }, [cwd, hasGitRepo, contextPercentage, currentMode, recentCommands, isProcessing]);
+  }, [cwd, hasGitRepo, contextPercentage, currentMode, activeProvider, recentCommands, isProcessing]);
 
   // Tab completion for active `@file` workspace mentions.
   // Non-Tab keystrokes return immediately without touching state so keystroke
@@ -234,6 +267,7 @@ function InputRegionInner(props: InputRegionProps) {
       onNavigateHistory={navigateHistory}
       // Smart suggestions context
       currentMode={currentMode}
+      activeProvider={activeProvider}
       contextPercentage={contextPercentage}
       recentCommands={recentCommands}
       hasGitRepo={hasGitRepo}
