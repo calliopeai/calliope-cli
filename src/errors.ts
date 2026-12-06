@@ -380,15 +380,15 @@ export function classifyError(error: unknown): ClassifiedError {
 export function formatError(error: unknown, context?: { tool?: string; provider?: string; retrying?: boolean }): string {
   const classified = classifyError(error);
 
-  // Category-specific icons
+  // Category-specific plain-text prefixes
   const categoryIcons: Record<ErrorCategory, string> = {
-    network: '🌐',
-    rate_limit: '⏱️',
-    auth: '🔑',
-    invalid_request: '❌',
-    server: '🖥️',
-    timeout: '⏰',
-    unknown: '❓',
+    network: '[network]',
+    rate_limit: '[rate-limit]',
+    auth: '[auth]',
+    invalid_request: '[error]',
+    server: '[server]',
+    timeout: '[timeout]',
+    unknown: '[error]',
   };
 
   const icon = categoryIcons[classified.category];
@@ -401,14 +401,14 @@ export function formatError(error: unknown, context?: { tool?: string; provider?
   
   // Add suggestion
   if (classified.suggestion) {
-    output += `\n   💡 ${classified.suggestion}`;
+    output += `\n   Hint: ${classified.suggestion}`;
   }
   
   // Add provider-specific help for auth errors
   if (classified.category === 'auth' && context?.provider) {
     const providerHelp = getProviderSuggestion(context.provider, error);
     if (providerHelp) {
-      output += `\n   🔗 ${providerHelp}`;
+      output += `\n   Docs: ${providerHelp}`;
     }
   }
   
@@ -416,7 +416,7 @@ export function formatError(error: unknown, context?: { tool?: string; provider?
   if (context?.retrying !== false && classified.retryable && classified.retryAfterMs) {
     const waitSecs = Math.round(classified.retryAfterMs / 1000);
     if (waitSecs > 0) {
-      output += `\n   ⏳ Auto-retry in ${waitSecs}s...`;
+      output += `\n   Auto-retry in ${waitSecs}s...`;
     }
   }
 

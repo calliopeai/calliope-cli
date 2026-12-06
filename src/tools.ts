@@ -1364,8 +1364,7 @@ async function listFiles(dirPath: string | undefined, recursive: boolean | undef
   const lines: string[] = [];
 
   for (const entry of entries.slice(0, 100)) {
-    const prefix = entry.isDirectory() ? '📁 ' : '📄 ';
-    lines.push(`${prefix}${entry.name}`);
+    lines.push(entry.isDirectory() ? `${entry.name}/` : entry.name);
   }
 
   if (entries.length > 100) {
@@ -1391,10 +1390,10 @@ function listFilesRecursive(dir: string, prefix: string, depth: number): string 
     const entryPath = path.join(dir, entry.name);
 
     if (entry.isDirectory()) {
-      lines.push(`${prefix}📁 ${entry.name}/`);
+      lines.push(`${prefix}${entry.name}/`);
       lines.push(listFilesRecursive(entryPath, prefix + '  ', depth + 1));
     } else {
-      lines.push(`${prefix}📄 ${entry.name}`);
+      lines.push(`${prefix}${entry.name}`);
     }
   }
 

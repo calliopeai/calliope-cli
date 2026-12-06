@@ -91,26 +91,26 @@ export function colorIf(condition: boolean, text: string, ...styles: ColorName[]
 
 export const TOOL_ICONS: Record<string, string> = {
   // File operations
-  read_file: '📄',
-  write_file: '✍️',
-  list_files: '📁',
+  read_file: '›',
+  write_file: '+',
+  list_files: '▸',
 
   // Execution
-  shell: '⚡',
-  execute_code: '▶️',
+  shell: '>',
+  execute_code: '▷',
 
   // Search & analysis
-  web_search: '🔍',
-  think: '💭',
+  web_search: '?',
+  think: '·',
 
   // Version control
-  git: '🔀',
+  git: '~',
 
   // Diagrams
-  mermaid: '📊',
+  mermaid: '#',
 
   // Default
-  default: '⚙️',
+  default: '*',
 } as const;
 
 export function getToolIcon(toolName: string): string {
@@ -124,13 +124,13 @@ export function getToolIcon(toolName: string): string {
 export const STATUS_ICONS = {
   success: '✓',
   error: '✗',
-  warning: '⚠️',
-  info: 'ℹ️',
+  warning: '!',
+  info: 'i',
   pending: '○',
   complete: '●',
-  blocked: '🛑',
-  thinking: '💭',
-  running: '⚡',
+  blocked: 'x',
+  thinking: '·',
+  running: '>',
 } as const;
 
 // ============================================================================

@@ -540,15 +540,15 @@ describe('SPINNER_SIMPLE', () => {
 
 describe('getToolIcon (extended)', () => {
   it('should return icons for all defined tools', () => {
-    expect(getToolIcon('list_files')).toBe('📁');
-    expect(getToolIcon('execute_code')).toBe('▶️');
-    expect(getToolIcon('web_search')).toBe('🔍');
-    expect(getToolIcon('git')).toBe('🔀');
-    expect(getToolIcon('mermaid')).toBe('📊');
+    expect(getToolIcon('list_files')).toBe('▸');
+    expect(getToolIcon('execute_code')).toBe('▷');
+    expect(getToolIcon('web_search')).toBe('?');
+    expect(getToolIcon('git')).toBe('~');
+    expect(getToolIcon('mermaid')).toBe('#');
   });
 
   it('should return default for empty string', () => {
-    expect(getToolIcon('')).toBe('⚙️');
+    expect(getToolIcon('')).toBe('*');
   });
 });
 
@@ -560,10 +560,10 @@ describe('STATUS_ICONS (extended)', () => {
   it('should have all defined icons', () => {
     expect(STATUS_ICONS.pending).toBe('○');
     expect(STATUS_ICONS.complete).toBe('●');
-    expect(STATUS_ICONS.blocked).toBe('🛑');
-    expect(STATUS_ICONS.thinking).toBe('💭');
-    expect(STATUS_ICONS.running).toBe('⚡');
-    expect(STATUS_ICONS.info).toBe('ℹ️');
+    expect(STATUS_ICONS.blocked).toBe('x');
+    expect(STATUS_ICONS.thinking).toBe('·');
+    expect(STATUS_ICONS.running).toBe('>');
+    expect(STATUS_ICONS.info).toBe('i');
   });
 });
 

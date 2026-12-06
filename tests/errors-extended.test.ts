@@ -383,7 +383,7 @@ describe('formatError (extended)', () => {
 
   it('should not include provider help when no provider given', () => {
     const result = formatError(new Error('unauthorized'));
-    expect(result).not.toContain('🔗');
+    expect(result).not.toContain('Docs:');
   });
 
   it('should not include provider help for non-auth errors', () => {
@@ -415,14 +415,14 @@ describe('formatError (extended)', () => {
     expect(result).not.toContain('Auto-retry');
   });
 
-  it('should show correct icon for unknown errors', () => {
+  it('should show correct prefix for unknown errors', () => {
     const result = formatError(new Error('something unexpected'));
-    expect(result).toContain('❓');
+    expect(result).toContain('[error]');
   });
 
-  it('should show correct icon for invalid_request errors', () => {
+  it('should show correct prefix for invalid_request errors', () => {
     const result = formatError(new Error('bad request'));
-    expect(result).toContain('❌');
+    expect(result).toContain('[error]');
   });
 
   it('should include both tool and provider context', () => {
