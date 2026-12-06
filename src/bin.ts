@@ -146,6 +146,18 @@ if (args.includes('--debug')) {
   process.env.CALLIOPE_DEBUG = '1';
 }
 
+// Optional observability flags (#581): --otel-endpoint <url>, --metrics-port <port>
+{
+  const otelIdx = args.indexOf('--otel-endpoint');
+  if (otelIdx !== -1 && args[otelIdx + 1] && !args[otelIdx + 1]!.startsWith('-')) {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = args[otelIdx + 1]!;
+  }
+  const metricsIdx = args.indexOf('--metrics-port');
+  if (metricsIdx !== -1 && args[metricsIdx + 1] && !args[metricsIdx + 1]!.startsWith('-')) {
+    process.env.CALLIOPE_METRICS_PORT = args[metricsIdx + 1]!;
+  }
+}
+
 // Parse --max-retries <N> flag (default 3), also honour CALLIOPE_MAX_RETRIES env var
 function parseMaxRetries(): number {
   const envVal = process.env.CALLIOPE_MAX_RETRIES;
@@ -197,6 +209,12 @@ export async function shutdown(exitCode = 0): Promise<void> {
     stopAllStdioServers();
   } catch {
     // Best-effort MCP stdio teardown.
+  }
+  try {
+    const { telemetry } = await import('./telemetry/runtime.js');
+    await telemetry.shutdown();
+  } catch {
+    // Best-effort telemetry flush + metrics server close.
   }
   process.exit(exitCode);
 }
@@ -334,10 +352,27 @@ async function main(): Promise<void> {
 
   // Handle `replay` before setup/config gates: an audit trail needs no provider.
   if (args[0] === 'replay') {
-    const { runReplay } = await import('./replay.js');
-    // First non-flag arg after `replay` is the path or session id.
-    const target = args.slice(1).find((a) => !a.startsWith('-'));
-    const code = runReplay(target, { json: args.includes('--json') });
+    const { runReplayAsync } = await import('./replay.js');
+    const replayArgs = args.slice(1);
+    const exportIdx = replayArgs.indexOf('--export-otlp');
+    let exportOtlp: string | boolean | undefined;
+    const consumedIndices = new Set<number>();
+    if (exportIdx !== -1) {
+      consumedIndices.add(exportIdx);
+      const next = replayArgs[exportIdx + 1];
+      if (next && !next.startsWith('-')) {
+        exportOtlp = next;
+        consumedIndices.add(exportIdx + 1);
+      } else {
+        exportOtlp = true;
+      }
+    }
+    const target = replayArgs.find((a, idx) => !a.startsWith('-') && !consumedIndices.has(idx));
+    const code = await runReplayAsync(target, {
+      json: replayArgs.includes('--json'),
+      ...(exportOtlp !== undefined ? { exportOtlp } : {}),
+      ...(replayArgs.includes('--capture-content') ? { captureContent: true } : {}),
+    });
     return completeCommand(code);
   }
 
@@ -507,6 +542,12 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
   const { applyCurrentTheme } = await import('./themes.js');
   applyCurrentTheme();
 
+  // Start optional Prometheus /metrics scrape server if CALLIOPE_METRICS_PORT or --metrics-port is set.
+  if (process.env.CALLIOPE_METRICS_PORT || config.get('telemetry')?.metricsPort !== undefined) {
+    const { telemetry } = await import('./telemetry/runtime.js');
+    await telemetry.ensureMetricsServer();
+  }
+
   // Merge in global flags
   const fullOptions = {
     ...options,
@@ -528,7 +569,7 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
     // Extract prompt from remaining args (non-flag args, skip flag values)
     const prompt = [...parsed.args.filter((a, i) => {
       if (a.startsWith('-')) return false;
-      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
+      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', '--otel-endpoint', '--metrics-port', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
       return true;
     }), ...parsed.literal].join(' ');
     const { parseDelegatedExecutionOptions } = await import('./execution/delegated.js');
@@ -659,10 +700,10 @@ ${bold('USAGE')}
   calliope permissions [list|reset|revoke <id>] [--json]
 `,
   replay: `
-${bold('calliope replay')} - Render an audit run-log trace
+${bold('calliope replay')} - Render or export an audit run-log trace
 
 ${bold('USAGE')}
-  calliope replay <path|sessionId> [--json]
+  calliope replay <path|sessionId> [--json] [--export-otlp [url]] [--capture-content]
 `,
   cost: `
 ${bold('calliope cost')} - Report spend and tool usage from run logs
@@ -757,6 +798,8 @@ ${bold('OPTIONS')}
   --json            Output JSON events (with --headless)
   --provider NAME  Select a provider for this invocation (or auto)
   --model ID       Select a live model for this invocation
+  --otel-endpoint URL  Export OTLP agent traces & metrics to this collector
+  --metrics-port PORT  Expose Prometheus /metrics scrape server on this port
   --               Treat following arguments as literal prompt text
   --max-retries N   Retry failed tool calls N times in headless mode (default 3)
   --max-cost USD    Headless: stop once recorded run spend reaches USD (exit 6)

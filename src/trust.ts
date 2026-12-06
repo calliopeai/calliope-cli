@@ -30,6 +30,7 @@ const SECURITY_LOCKED_SETTINGS = [
   'circuitBreakersEnabled',
   'skipPermissions',
   'permissionMode',
+  'telemetry',
 ];
 
 // ============================================================================

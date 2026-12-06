@@ -26,6 +26,7 @@ import * as os from 'os';
 import { createHash } from 'crypto';
 import * as config from './config.js';
 import type { RoutingDecision } from './routing/types.js';
+import { telemetry } from './telemetry/runtime.js';
 
 // ============================================================================
 // Schema
@@ -441,6 +442,12 @@ export class RunLog {
       .catch(() => {
         /* logging must never throw into the agent loop; drop on I/O error */
       });
+
+    try {
+      telemetry.recordRunLogLine(this.sessionId, line);
+    } catch {
+      /* telemetry must never throw into the agent loop */
+    }
   }
 
   runStart(payload: RunStartPayload): void {
@@ -512,6 +519,11 @@ export class RunLog {
   /** Flush and drop this instance from the shared cache. */
   async close(): Promise<void> {
     await this.flush();
+    try {
+      await telemetry.flushSession(this.sessionId);
+    } catch {
+      /* telemetry flush is best-effort */
+    }
     cache.delete(this.filePath);
   }
 }
