@@ -5,9 +5,12 @@
  */
 
 import config from '../config.js';
+import * as configModule from '../config.js';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { Mode } from '../types.js';
+import type { LLMProvider, Mode } from '../types.js';
+import * as modelDetection from '../model-detection.js';
+import * as providersModule from '../providers/index.js';
 
 // ============================================================================
 // Slash Commands (for tab completion)
@@ -135,6 +138,7 @@ export interface CommandSuggestionContext {
   currentMode: Mode;
   recentCommands: string[];
   isProcessing: boolean;
+  activeProvider?: LLMProvider;
 }
 
 export function getSmartCommandSuggestions(ctx: CommandSuggestionContext): string[] {
@@ -260,10 +264,179 @@ const CURATED_TOP_COMMANDS = [
   '/rewind',
 ];
 
+function safeAvailableProviders(): string[] {
+  try {
+    if (typeof providersModule.getAvailableProviders === 'function') {
+      return providersModule.getAvailableProviders();
+    }
+  } catch { /* mocked or uninitialized */ }
+  return [];
+}
+
+function safeAllProviderNames(): string[] {
+  try {
+    if (typeof configModule.getProviderNames === 'function') {
+      return configModule.getProviderNames();
+    }
+  } catch { /* mocked or uninitialized */ }
+  return [];
+}
+
+function safeCachedModels(provider?: LLMProvider): modelDetection.ModelInfo[] {
+  if (!provider || provider === 'auto') return [];
+  try {
+    if (typeof modelDetection.getDiscoveredModels === 'function') {
+      const live = modelDetection.getDiscoveredModels(provider);
+      if (live && live.length > 0) return live;
+    }
+    if (typeof modelDetection.getPreviousDiscoveredModels === 'function') {
+      const prev = modelDetection.getPreviousDiscoveredModels(provider);
+      if (prev && prev.length > 0) return prev;
+    }
+  } catch { /* mocked or uninitialized */ }
+  return [];
+}
+
+/**
+ * Live completions for `/provider <query>`.
+ * Prioritizes configured providers first, then `auto`, `list`, and unconfigured providers.
+ */
+export function getProviderCompletions(query: string, limit = 8): string[] {
+  const configured = new Set(safeAvailableProviders());
+  const ordered = [
+    ...configured,
+    'auto',
+    'list',
+    ...safeAllProviderNames().filter(p => !configured.has(p)),
+  ];
+  const unique = [...new Set(ordered)];
+  const q = query.trim().toLowerCase();
+
+  if (!q) {
+    return unique.slice(0, limit).map(p => `/provider ${p}`);
+  }
+
+  const scored: Array<{ name: string; tier: number; subScore: number; configured: boolean }> = [];
+  for (const name of unique) {
+    const lower = name.toLowerCase();
+    const isCfg = configured.has(name);
+    if (lower === q) {
+      scored.push({ name, tier: 0, subScore: 0, configured: isCfg });
+    } else if (lower.startsWith(q)) {
+      scored.push({ name, tier: 1, subScore: lower.length - q.length, configured: isCfg });
+    } else if (lower.includes(q)) {
+      scored.push({ name, tier: 2, subScore: lower.indexOf(q), configured: isCfg });
+    } else {
+      const fScore = fuzzySubsequenceScore(q, lower);
+      if (fScore !== -1) {
+        scored.push({ name, tier: 3, subScore: fScore, configured: isCfg });
+      }
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.configured !== b.configured) return a.configured ? -1 : 1;
+    if (a.subScore !== b.subScore) return a.subScore - b.subScore;
+    return a.name.localeCompare(b.name);
+  });
+
+  return scored.slice(0, limit).map(item => `/provider ${item.name}`);
+}
+
+/**
+ * Live completions for `/model <query>` sourced strictly from live-discovered
+ * cached models for `activeProvider` (zero hardcoded model lists).
+ * Matches full ID, last path segment (e.g. `kimi` -> `accounts/fireworks/models/kimi-k3`),
+ * display name, and fuzzy subsequences.
+ */
+export function getModelCompletions(
+  activeProvider: LLMProvider | undefined,
+  query: string,
+  limit = 8,
+): string[] {
+  const models = safeCachedModels(activeProvider);
+  const q = query.trim().toLowerCase();
+
+  if (!q) {
+    const entries = models.slice(0, Math.max(1, limit - 1)).map(m => `/model ${m.id}`);
+    entries.push('/model list');
+    return entries.slice(0, limit);
+  }
+
+  const scored: Array<{ id: string; tier: number; subScore: number }> = [];
+  for (const m of models) {
+    const idLower = m.id.toLowerCase();
+    const nameLower = (m.name ?? '').toLowerCase();
+    const lastSlash = idLower.lastIndexOf('/');
+    const tail = lastSlash === -1 ? idLower : idLower.slice(lastSlash + 1);
+
+    if (idLower === q || tail === q) {
+      scored.push({ id: m.id, tier: 0, subScore: 0 });
+    } else if (idLower.startsWith(q)) {
+      scored.push({ id: m.id, tier: 1, subScore: idLower.length - q.length });
+    } else if (tail.startsWith(q)) {
+      scored.push({ id: m.id, tier: 2, subScore: tail.length - q.length });
+    } else if (idLower.includes(q)) {
+      scored.push({ id: m.id, tier: 3, subScore: idLower.indexOf(q) });
+    } else if (nameLower && nameLower.includes(q)) {
+      scored.push({ id: m.id, tier: 4, subScore: nameLower.indexOf(q) });
+    } else {
+      const fScore = fuzzySubsequenceScore(q, tail);
+      if (fScore !== -1) {
+        scored.push({ id: m.id, tier: 5, subScore: fScore });
+      }
+    }
+  }
+
+  if ('list'.startsWith(q)) {
+    scored.push({ id: 'list', tier: 6, subScore: 0 });
+  }
+
+  scored.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.subScore !== b.subScore) return a.subScore - b.subScore;
+    if (a.id.length !== b.id.length) return a.id.length - b.id.length;
+    return a.id.localeCompare(b.id);
+  });
+
+  return scored.slice(0, limit).map(item => `/model ${item.id}`);
+}
+
+/** Return a quiet inline description for a slash, provider, or model suggestion. */
+export function getSuggestionDescription(
+  suggestion: string,
+  activeProvider?: LLMProvider,
+): string | undefined {
+  const exact = COMMAND_DESCRIPTIONS[suggestion];
+  if (exact) return exact;
+
+  if (suggestion.startsWith('/provider ')) {
+    const name = suggestion.slice('/provider '.length).trim();
+    if (name === 'auto') return 'Auto-select best configured provider';
+    const configured = new Set(safeAvailableProviders());
+    return configured.has(name) ? 'Configured provider' : 'Not configured (run /setup)';
+  }
+
+  if (suggestion.startsWith('/model ')) {
+    const id = suggestion.slice('/model '.length).trim();
+    const match = safeCachedModels(activeProvider).find(m => m.id === id);
+    if (match) {
+      const ctx = match.contextLength
+        ? `${match.contextLength >= 1_000_000 ? `${(match.contextLength / 1_000_000).toFixed(1)}M` : `${Math.round(match.contextLength / 1000)}k`} ctx`
+        : undefined;
+      const parts = [ctx, match.description].filter(Boolean);
+      return parts.length > 0 ? parts.join(' · ') : (activeProvider ? `${activeProvider} model` : undefined);
+    }
+  }
+
+  return COMMAND_DESCRIPTIONS[suggestion.split(' ')[0]!];
+}
+
 /**
  * Live slash-command suggestions as the user types `/...`.
- * Supports both root command filtering (`/mo` -> `/mode`, `/model`) and
- * subcommand filtering (`/help ` -> `/help modes`, `/help agents`, ...).
+ * Supports root commands (`/mo` -> `/mode`, `/model`), subcommands (`/help `),
+ * live providers (`/provider `), and live discovered models (`/model `).
  */
 export function getLiveSlashSuggestions(
   input: string,
@@ -280,6 +453,14 @@ export function getLiveSlashSuggestions(
       if (!items.includes(cmd)) items.push(cmd);
     }
     return items.slice(0, 6);
+  }
+
+  // Dynamic provider & model autocomplete
+  if (lower.startsWith('/provider ')) {
+    return getProviderCompletions(input.slice('/provider '.length), 6);
+  }
+  if (lower.startsWith('/model ')) {
+    return getModelCompletions(ctx.activeProvider, input.slice('/model '.length), 6);
   }
 
   // If the user typed a space (subcommand prefix like `/mode ` or `/help `),

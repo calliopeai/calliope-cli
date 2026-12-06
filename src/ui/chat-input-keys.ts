@@ -9,8 +9,14 @@
 
 import { isDebugEnabled } from './debug-log.js';
 import type { Key } from 'ink';
-import type { Mode } from '../types.js';
-import { SLASH_COMMANDS, PATH_COMMANDS, getPathCompletions, getSmartCommandSuggestions } from './completions.js';
+import type { LLMProvider, Mode } from '../types.js';
+import {
+  SLASH_COMMANDS,
+  PATH_COMMANDS,
+  getPathCompletions,
+  getSmartCommandSuggestions,
+  getLiveSlashSuggestions,
+} from './completions.js';
 import { shouldInsertInputChunk } from './input-utils.js';
 
 export interface ChatInputKeyCtx {
@@ -30,6 +36,7 @@ export interface ChatInputKeyCtx {
   hasGitRepo?: boolean;
   contextPercentage?: number;
   currentMode?: Mode;
+  activeProvider?: LLMProvider;
   recentCommands?: string[];
   onEscape: () => void;
   onExit?: () => void;
@@ -48,7 +55,7 @@ export function handleChatInputKey(input: string, key: Key, ctx: ChatInputKeyCtx
   const {
     valueRef, cursorRef, lastCtrlCRef, updateValue, updateCursor, log,
     disabled, isProcessing, queuedMessages, editingQueueIndex, workingDir,
-    hasGitRepo, contextPercentage, currentMode, recentCommands,
+    hasGitRepo, contextPercentage, currentMode, activeProvider, recentCommands,
     onEscape, onExit, onCycleMode, onSubmit, onDirectSend, onQueueMessage,
     onEditQueuedMessage, onSetEditingQueueIndex, onNavigateHistory, onSuggestionsChange,
   } = ctx;
@@ -364,38 +371,57 @@ export function handleChatInputKey(input: string, key: Key, ctx: ChatInputKeyCtx
       return;
     }
 
-    // Slash command completion with smart suggestions
+    // Slash command completion (including dynamic /provider and /model lists)
     if (currentValue.startsWith('/')) {
-      // Use smart suggestions if context is available
-      const smartMatches = getSmartCommandSuggestions({
-        input: currentValue,
-        hasGitRepo: hasGitRepo ?? false,
-        contextPercentage: contextPercentage ?? 0,
-        currentMode: currentMode ?? 'hybrid',
-        recentCommands: recentCommands ?? [],
-        isProcessing: isProcessing ?? false,
-      });
-
-      // Fall back to basic matching if smart suggestions didn't find anything
       const partial = currentValue.toLowerCase();
-      const matches = smartMatches.length > 0 ? smartMatches : SLASH_COMMANDS.filter(cmdName =>
-        cmdName.startsWith(partial) && cmdName !== partial
-      );
+      const isDynamicArg = partial.startsWith('/provider ') || partial.startsWith('/model ');
+
+      let matches: string[];
+      if (isDynamicArg || partial.includes(' ')) {
+        matches = getLiveSlashSuggestions(currentValue, {
+          hasGitRepo: hasGitRepo ?? false,
+          contextPercentage: contextPercentage ?? 0,
+          currentMode: currentMode ?? 'hybrid',
+          activeProvider,
+          recentCommands: recentCommands ?? [],
+          isProcessing: isProcessing ?? false,
+        });
+      } else {
+        const smartMatches = getSmartCommandSuggestions({
+          input: currentValue,
+          hasGitRepo: hasGitRepo ?? false,
+          contextPercentage: contextPercentage ?? 0,
+          currentMode: currentMode ?? 'hybrid',
+          activeProvider,
+          recentCommands: recentCommands ?? [],
+          isProcessing: isProcessing ?? false,
+        });
+        matches = smartMatches.length > 0 ? smartMatches : SLASH_COMMANDS.filter(cmdName =>
+          cmdName.startsWith(partial) && cmdName !== partial
+        );
+      }
 
       if (matches.length === 1) {
-        updateValue(matches[0] + ' ');
+        updateValue(isDynamicArg ? matches[0]! : matches[0] + ' ');
         onSuggestionsChange?.([]);
       } else if (matches.length > 1) {
         let commonPrefix = matches[0]!;
         for (const match of matches) {
-          while (!match.startsWith(commonPrefix)) {
+          while (commonPrefix.length > 0 && !match.startsWith(commonPrefix)) {
             commonPrefix = commonPrefix.slice(0, -1);
           }
         }
-        if (commonPrefix.length > currentValue.length) {
+        if (commonPrefix.length > currentValue.length && commonPrefix.toLowerCase().startsWith(partial)) {
           updateValue(commonPrefix);
+          onSuggestionsChange?.(matches);
+        } else if (isDynamicArg) {
+          // For fuzzy/tail matches (e.g. `/model kimi` -> `/model accounts/fireworks/models/kimi-k3`),
+          // complete the top-ranked match directly on Tab.
+          updateValue(matches[0]!);
+          onSuggestionsChange?.([]);
+        } else {
+          onSuggestionsChange?.(matches);
         }
-        onSuggestionsChange?.(matches);
       }
       return;
     }
