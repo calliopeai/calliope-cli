@@ -37,14 +37,14 @@ describe('color function', () => {
 
 describe('getToolIcon', () => {
   it('should return correct icon for known tools', () => {
-    expect(getToolIcon('shell')).toBe('⚡');
-    expect(getToolIcon('read_file')).toBe('📄');
-    expect(getToolIcon('write_file')).toBe('✍️');
-    expect(getToolIcon('think')).toBe('💭');
+    expect(getToolIcon('shell')).toBe('>');
+    expect(getToolIcon('read_file')).toBe('›');
+    expect(getToolIcon('write_file')).toBe('+');
+    expect(getToolIcon('think')).toBe('·');
   });
 
   it('should return default icon for unknown tools', () => {
-    expect(getToolIcon('unknown_tool')).toBe('⚙️');
+    expect(getToolIcon('unknown_tool')).toBe('*');
   });
 });
 
@@ -177,7 +177,7 @@ describe('constants', () => {
   it('should have all status icons', () => {
     expect(STATUS_ICONS.success).toBe('✓');
     expect(STATUS_ICONS.error).toBe('✗');
-    expect(STATUS_ICONS.warning).toBe('⚠️');
+    expect(STATUS_ICONS.warning).toBe('!');
   });
 
   it('should have spinner frames', () => {

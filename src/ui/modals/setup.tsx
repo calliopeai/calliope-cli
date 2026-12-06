@@ -56,7 +56,7 @@ export function ApiKeySetup({
 
   return (
     <Box flexDirection="column" marginY={1} borderStyle="round" borderColor={getInkColor('primary')} paddingX={1}>
-      <Text color={getInkColor('primary')} bold>🔑 Configure {provider}</Text>
+      <Text color={getInkColor('primary')} bold>Configure {provider}</Text>
       <Text> </Text>
       <Text dimColor>Paste your {configHint} and press Enter (Esc to cancel):</Text>
       {extraInstructions && <Text dimColor>{extraInstructions}</Text>}
@@ -81,7 +81,7 @@ export function KeybindingsModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Box flexDirection="column" marginY={1} borderStyle="round" borderColor={getInkColor('primary')} paddingX={2} paddingY={1}>
-      <Text color={getInkColor('primary')} bold>⌨️  Keyboard Shortcuts</Text>
+      <Text color={getInkColor('primary')} bold>Keyboard Shortcuts</Text>
       <Text> </Text>
       <Text bold color={getInkColor('system')}>General:</Text>
       <Text>  Enter          Submit message</Text>

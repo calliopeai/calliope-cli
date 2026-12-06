@@ -212,9 +212,9 @@ export function formatFileInfo(files: string[]): string {
         : stats.size < 1024 * 1024
           ? `${Math.round(stats.size / 1024)}KB`
           : `${(stats.size / 1024 / 1024).toFixed(1)}MB`;
-      return `${isImage ? '🖼️' : '📄'} ${name} (${size})`;
+      return `${isImage ? '[image]' : '[file]'} ${name} (${size})`;
     } catch {
-      return `${isImage ? '🖼️' : '📄'} ${name}`;
+      return `${isImage ? '[image]' : '[file]'} ${name}`;
     }
   });
 

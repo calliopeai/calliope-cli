@@ -717,7 +717,7 @@ Plugins directory: ${this.pluginsDir}`;
     const lines = ['Installed Plugins:', ''];
 
     for (const p of plugins) {
-      const status = p.error ? '❌' : p.enabled ? '✅' : '⏸️';
+      const status = p.error ? '✗' : p.enabled ? '✓' : '⏸';
       const version = p.plugin.metadata.version;
       const toolCount = p.plugin.tools?.length || 0;
       const t = this.getPluginTrustState(p.id);

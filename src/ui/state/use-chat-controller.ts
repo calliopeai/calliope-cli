@@ -280,7 +280,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
       run: async submission => {
         const activeCwd = sessionRef.current?.projectPath ?? process.cwd();
         const { text, files } = parseFileReferences(submission.prompt, activeCwd);
-        addMessage('user', files.length ? `${text}\n📎 ${formatFileInfo(files)}` : submission.prompt);
+        addMessage('user', files.length ? `${text}\nAttached: ${formatFileInfo(files)}` : submission.prompt);
         let content: MessageContent = submission.prompt;
         if (files.length) {
           // Retain attached images; the shared router validates discovered vision
@@ -456,7 +456,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
   const handleQueueMessage = useCallback((msg: string) => {
     try { setQueuedMessages(prev => [...prev, createSubmission(msg, selectionRef.current)]); }
     catch (error) { addMessage('error', error instanceof Error ? error.message : 'Cannot queue message'); return; }
-    addMessage('system', `📨 Queued: "${msg.substring(0, 50)}${msg.length > 50 ? '...' : ''}"`);
+    addMessage('system', `Queued: "${msg.substring(0, 50)}${msg.length > 50 ? '...' : ''}"`);
   }, [addMessage, setQueuedMessages]);
 
   const handleEscape = useCallback(() => {
@@ -583,7 +583,7 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
 
   const handleSessionDelete = useCallback((session: SessionInfo) => {
     if (storage.deleteSession(session.id)) {
-      addMessage('system', `🗑️ Deleted session: ${session.projectName}`);
+      addMessage('system', `Deleted session: ${session.projectName}`);
       modal.setAvailableSessions(prev => prev.filter(s => s.id !== session.id));
     } else {
       addMessage('error', `Failed to delete session: ${session.projectName}`);

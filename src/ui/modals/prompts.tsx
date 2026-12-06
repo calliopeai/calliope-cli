@@ -184,7 +184,7 @@ export function SessionResumePrompt({
 
   return (
     <Box flexDirection="column" marginY={1} borderStyle="round" borderColor={getInkColor('primary')} paddingX={1}>
-      <Text color={getInkColor('primary')} bold>📂 Previous Session Found</Text>
+      <Text color={getInkColor('primary')} bold>Previous Session Found</Text>
       <Text> </Text>
       <Text>Project: <Text color={getInkColor('system')}>{session.projectName}</Text></Text>
       <Text>Last active: <Text dimColor>{timeAgo}</Text></Text>

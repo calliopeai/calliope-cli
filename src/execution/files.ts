@@ -64,7 +64,7 @@ export function agentFiles(guard:ExecutionGuard,agentId:string,call:ToolCall,sig
       const walk=(dir:string,depth:number)=>{
         check(dir);if(depth>5||count>=1000)return;const handle=fs.opendirSync(guard.filePath(dir));
         try{let entry:fs.Dirent|null;while(count<1000&&(entry=handle.readSync())){throwIfCancelled(signal);if(Date.now()>=guard.deadline)throw new ExecutionLimitError('deadline','Agent deadline expired.');count++;
-          const path=join(dir,entry.name);output.push(`${entry.isDirectory()?'📁 ':'📄 '}${relative(file,path)}`);
+          const path=join(dir,entry.name);output.push(`${relative(file,path)}${entry.isDirectory()?'/':''}`);
           if(recursive&&entry.isDirectory()&&!entry.isSymbolicLink()&&!entry.name.startsWith('.'))walk(path,depth+1);
         }}finally{handle.closeSync();}
       };

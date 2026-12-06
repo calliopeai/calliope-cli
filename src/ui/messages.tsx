@@ -19,15 +19,15 @@ import type { UIMessage, CollapseSettings } from './types.js';
 // ============================================================================
 
 export const TOOL_ICONS: Record<string, string> = {
-  shell: '⚡',
-  read_file: '📄',
-  write_file: '✍️',
-  list_files: '📁',
-  think: '💭',
-  execute_code: '▶️',
-  web_search: '🔍',
-  git: '🔀',
-  mermaid: '📊',
+  shell: '>',
+  read_file: '›',
+  write_file: '+',
+  list_files: '▸',
+  think: '·',
+  execute_code: '▷',
+  web_search: '?',
+  git: '~',
+  mermaid: '#',
 };
 
 /** Get tool icon from active skin, falling back to default TOOL_ICONS */
@@ -36,7 +36,7 @@ export function getToolIcon(toolName: string): string {
   if (skinIcons?.[toolName]) {
     return skinIcons[toolName]!;
   }
-  return TOOL_ICONS[toolName] || '⚙️';
+  return TOOL_ICONS[toolName] || '*';
 }
 
 // ============================================================================
@@ -150,14 +150,14 @@ function MessageItemInner({ msg, collapse }: { msg: UIMessage; collapse?: Collap
         </Box>;
       }
 
-      const isToolCall = msg.content.startsWith('⚡');
+      const isToolCall = msg.content.startsWith('▸ ') || msg.content.startsWith('⚡');
       const isThinkTool = msg.content.includes('💭') || msg.content.startsWith('Perfect!') || msg.content.startsWith('Let me');
 
       // Check if this is a think tool that should be collapsed
       if (collapse?.collapseThinking && isThinkTool && !isToolCall) {
         const preview = msg.content.substring(0, 50).replace(/\n/g, ' ');
         return (
-          <Text dimColor>╰─ 💭 <Text italic>{preview}...</Text></Text>
+          <Text dimColor>╰─ · <Text italic>{preview}...</Text></Text>
         );
       }
 

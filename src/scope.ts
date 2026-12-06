@@ -288,7 +288,7 @@ export class ScopeManager {
    * Get scope summary for display
    */
   getScopeSummary(): string {
-    const lines = ['📁 Current Scope:'];
+    const lines = ['Current Scope:'];
     
     for (const dir of this.config.allowedDirs) {
       const isCwd = dir === path.resolve(process.cwd());
@@ -312,7 +312,7 @@ export class ScopeManager {
    * Get detailed scope info
    */
   getScopeDetails(): string {
-    const lines = ['📁 Scope Configuration:', ''];
+    const lines = ['Scope Configuration:', ''];
     
     lines.push('Allowed Directories:');
     for (const dir of this.config.allowedDirs) {
