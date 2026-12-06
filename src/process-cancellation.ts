@@ -11,10 +11,15 @@ export function terminateProcessTree(
 ): void {
   try {
     if (platform === 'win32' && child.pid) {
-      if (kind === 'SIGKILL') {
+      if (kind === 'SIGTERM') {
+        // Walk and kill the live process tree BEFORE killing the parent PID directly,
+        // otherwise killing the parent first orphans descendants before taskkill starts.
         try {
           const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-          killer.on('error', () => { /* best-effort */ });
+          killer.on('error', () => {
+            try { child.kill(kind); } catch { /* already exited */ }
+          });
+          return;
         } catch { /* fall through to direct kill */ }
       }
       child.kill(kind);

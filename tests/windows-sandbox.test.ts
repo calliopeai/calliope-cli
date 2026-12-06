@@ -91,14 +91,17 @@ describe('buildWindowsJobScript', () => {
 });
 
 describe('terminateProcessTree', () => {
-  it('invokes child.kill on win32 for SIGTERM and falls back gracefully on SIGKILL', () => {
+  it('invokes taskkill tree teardown on win32 SIGTERM and direct child.kill on SIGKILL', async () => {
     const kill = vi.fn();
     const fakeChild = { pid: 999999, kill } as unknown as ChildProcess;
 
     terminateProcessTree(fakeChild, 'SIGTERM', 'win32');
-    expect(kill).toHaveBeenCalledWith('SIGTERM');
+    // On non-Windows hosts taskkill does not exist; error listener falls back to child.kill
+    if (process.platform !== 'win32') {
+      await new Promise((r) => setTimeout(r, 30));
+      expect(kill).toHaveBeenCalledWith('SIGTERM');
+    }
 
-    // On non-Windows hosts taskkill does not exist; spawn errors are caught and child.kill still runs
     terminateProcessTree(fakeChild, 'SIGKILL', 'win32');
     expect(kill).toHaveBeenCalledWith('SIGKILL');
   });
@@ -188,15 +191,18 @@ describe.runIf(process.platform === 'win32')('Windows Job Object integration', (
     }
   });
 
-  it('terminates on timeout with exitCode 124', async () => {
+  it('terminates on timeout with exitCode 124 without waiting for child sleep', async () => {
+    const start = Date.now();
     const res = await executeInNativeSandbox('ping -n 30 127.0.0.1 >nul', tmpDir, { timeout: 2500 });
     expect(res.sandboxed).toBe(true);
     expect(res.backend).toBe('windows-job');
     expect(res.exitCode).toBe(124);
     expect(res.stderr).toContain('Execution timed out');
+    expect(Date.now() - start).toBeLessThan(15000);
   }, 30000);
 
-  it('cancels cleanly when AbortSignal fires', async () => {
+  it('cancels cleanly when AbortSignal fires without waiting for child sleep', async () => {
+    const start = Date.now();
     const controller = new AbortController();
     const promise = executeInNativeSandbox('ping -n 30 127.0.0.1 >nul', tmpDir, {
       timeout: 30000,
@@ -204,5 +210,6 @@ describe.runIf(process.platform === 'win32')('Windows Job Object integration', (
     });
     setTimeout(() => controller.abort(), 1500);
     await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(Date.now() - start).toBeLessThan(15000);
   }, 30000);
 });

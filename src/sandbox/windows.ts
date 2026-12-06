@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { throwIfCancelled } from '../cancellation.js';
-import { bindProcessCancellation } from '../process-cancellation.js';
+import { bindProcessCancellation, terminateProcessTree } from '../process-cancellation.js';
 import type { NativeSandboxOptions, NativeSandboxResult } from './native.js';
 
 const MAX_OUTPUT_SIZE = 10 * 1024 * 1024;
@@ -128,6 +128,29 @@ public static class CalliopeWinJob {
   public const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008;
   public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
   public const int JobObjectExtendedLimitInformation = 9;
+
+  public static IntPtr CreateContainmentJob(uint activeProcessLimit) {
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) {
+      throw new Exception("CreateJobObjectW failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
+    }
+    var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    info.BasicLimitInformation.ActiveProcessLimit = activeProcessLimit;
+    int size = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+    IntPtr ptr = Marshal.AllocHGlobal(size);
+    try {
+      Marshal.StructureToPtr(info, ptr, false);
+      if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ptr, (uint)size)) {
+        int err = Marshal.GetLastWin32Error();
+        CloseHandle(job);
+        throw new Exception("SetInformationJobObject failed (Win32 error " + err + ")");
+      }
+    } finally {
+      Marshal.FreeHGlobal(ptr);
+    }
+    return job;
+  }
 }
 '@
 
@@ -135,22 +158,7 @@ if (-not ('CalliopeWinJob' -as [type])) {
   Add-Type -TypeDefinition $code -Language CSharp
 }
 
-$job = [CalliopeWinJob]::CreateJobObjectW([IntPtr]::Zero, $null)
-if ($job -eq [IntPtr]::Zero) { throw "CreateJobObjectW failed" }
-
-$info = New-Object CalliopeWinJob+JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-$info.BasicLimitInformation.LimitFlags = [CalliopeWinJob]::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE -bor [CalliopeWinJob]::JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-$info.BasicLimitInformation.ActiveProcessLimit = [UInt32]${procLimit}
-$size = [System.Runtime.InteropServices.Marshal]::SizeOf($info)
-$ptr = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($size)
-try {
-  [System.Runtime.InteropServices.Marshal]::StructureToPtr($info, $ptr, $false)
-  if (-not [CalliopeWinJob]::SetInformationJobObject($job, [CalliopeWinJob]::JobObjectExtendedLimitInformation, $ptr, [UInt32]$size)) {
-    throw "SetInformationJobObject failed"
-  }
-} finally {
-  [System.Runtime.InteropServices.Marshal]::FreeHGlobal($ptr)
-}
+$job = [CalliopeWinJob]::CreateContainmentJob([UInt32]${procLimit})
 
 $comspec = $env:ComSpec
 if (-not $comspec) { $comspec = 'cmd.exe' }
@@ -161,6 +169,8 @@ $psi.Arguments = '/d /s /c "' + $cmd + '"'
 $psi.WorkingDirectory = $workDir
 $psi.UseShellExecute = $false
 $psi.CreateNoWindow = $true
+$psi.RedirectStandardOutput = $true
+$psi.RedirectStandardError = $true
 
 $proc = [System.Diagnostics.Process]::Start($psi)
 if ($null -eq $proc) {
@@ -176,9 +186,17 @@ try {
       throw "AssignProcessToJobObject failed (Win32 error $err)"
     }
   }
+  $stdOut = [Console]::OpenStandardOutput()
+  $stdErr = [Console]::OpenStandardError()
+  $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdOut)
+  $errTask = $proc.StandardError.BaseStream.CopyToAsync($stdErr)
   $proc.WaitForExit()
   $exitCode = $proc.ExitCode
   [void][CalliopeWinJob]::TerminateJobObject($job, [UInt32]0)
+  try { [void]$outTask.Wait(2000) } catch {}
+  try { [void]$errTask.Wait(2000) } catch {}
+  try { $stdOut.Flush() } catch {}
+  try { $stdErr.Flush() } catch {}
   exit $exitCode
 } finally {
   [void][CalliopeWinJob]::CloseHandle($job)
@@ -247,13 +265,8 @@ export function executeWithWindowsJob(
     const stopped = bindProcessCancellation(child, options.signal);
     const timer = setTimeout(() => {
       timedOut = true;
-      if (child.pid) {
-        try {
-          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-          killer.on('error', () => { /* best-effort */ });
-        } catch { /* fallback below */ }
-      }
-      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      terminateProcessTree(child, 'SIGTERM');
+      setTimeout(() => terminateProcessTree(child, 'SIGKILL'), 250).unref?.();
     }, timeout);
 
     child.stdout.on('data', (data) => {
