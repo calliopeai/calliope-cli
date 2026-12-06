@@ -13,8 +13,60 @@ import {validateGoalTeam} from './team.js';
 import {loadGoalRouting} from './routing.js';
 import {goalSupervisionFlags,supervisionFlags} from './supervised-cli.js';
 
-export const GOAL_USAGE='calliope orchestrate <goal> [--brain] [--tokens N] [--cost USD] [--time-ms N] [--provider NAME] [--model ID] [--worker-provider NAME --worker-model ID] [--reviewer-provider NAME --reviewer-model ID] [--attempts 1..4] [--planning-repairs 0..2] [--routing smart --routing-policy project.json] [--supervise --isolation-image sha256:ID --principle speed|robustness|stability|security|performance|cost] [--controller-provider NAME --controller-model ID] [--supervision-reviewer-provider NAME --supervision-reviewer-model ID] [--supervision-rounds N --supervision-stall-rounds N --supervision-output-tokens N] [--controller-effort LEVEL --supervision-reviewer-effort LEVEL] [--json] | orchestrate status|proposal|replay|metrics|resume|cancel <goal-id> | orchestrate approve <goal-id> <proposal-hash> [--allow-mutations] | orchestrate revise <goal-id> <plan.json> | orchestrate list';
+export const GOAL_USAGE='calliope orchestrate <goal> [--brain] [--tokens N] [--cost USD] [--time-ms N] [--provider NAME] [--model ID] [--worker-provider NAME --worker-model ID] [--reviewer-provider NAME --reviewer-model ID] [--attempts 1..4] [--planning-repairs 0..2] [--routing smart --routing-policy project.json] [--supervise --isolation-image sha256:ID --principle speed|robustness|stability|security|performance|cost] [--controller-provider NAME --controller-model ID] [--supervision-reviewer-provider NAME --supervision-reviewer-model ID] [--supervision-rounds N --supervision-stall-rounds N --supervision-output-tokens N] [--controller-effort LEVEL --supervision-reviewer-effort LEVEL] [--json] | orchestrate fanout [--workers 1..8] [--write-path P] <goal> | orchestrate status|proposal|replay|metrics|resume|cancel <goal-id> | orchestrate approve <goal-id> <proposal-hash> [--allow-mutations] | orchestrate revise <goal-id> <plan.json> | orchestrate list';
+export const FANOUT_USAGE='Usage: orchestrate fanout [--workers 1..8] [--write-path <path>] [--read-path <path>] <goal>';
 export type GoalCommandOptions=GoalOptions&{cwd?:string;write?:(text:string)=>void};
+
+/**
+ * Expand `fanout [--workers N] <goal>` shorthand into standard `runGoalCommand`
+ * flags so parallel subagent execution uses the exact same reviewed coordinator,
+ * ledger accounting, scope checks, and cancellation semantics.
+ */
+export function expandFanoutArgs(rawArgs: readonly string[]): string[] {
+  if (rawArgs[0] !== 'fanout') return [...rawArgs];
+  let workers = 3;
+  let hasMaxConcurrent = false;
+  let hasMaxAgents = false;
+  let hasMaxTasks = false;
+  const passthrough: string[] = [];
+  const rest = rawArgs.slice(1);
+  let afterDelimiter = false;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (!afterDelimiter && arg === '--') {
+      afterDelimiter = true;
+      passthrough.push(arg);
+      continue;
+    }
+    if (!afterDelimiter && (arg === '--workers' || arg.startsWith('--workers='))) {
+      const value = arg === '--workers' ? rest[++i] : arg.slice('--workers='.length);
+      if (value === undefined || !/^[1-8]$/.test(value)) {
+        throw new OrchestrationError('invalid', `--workers must be an integer between 1 and 8. ${FANOUT_USAGE}`);
+      }
+      workers = Number(value);
+      continue;
+    }
+    if (!afterDelimiter) {
+      if (arg === '--max-concurrent' || arg.startsWith('--max-concurrent=')) hasMaxConcurrent = true;
+      if (arg === '--max-agents' || arg.startsWith('--max-agents=')) hasMaxAgents = true;
+      if (arg === '--max-tasks' || arg.startsWith('--max-tasks=')) hasMaxTasks = true;
+    }
+    passthrough.push(arg);
+  }
+  const hasGoal = passthrough.some((arg, idx) => {
+    if (arg === '--') return idx < passthrough.length - 1;
+    if (arg.startsWith('-')) return false;
+    const prev = idx > 0 ? passthrough[idx - 1]! : '';
+    if (prev.startsWith('--') && !prev.includes('=') && !['--brain', '--supervise', '--json', '--allow-mutations'].includes(prev)) return false;
+    return arg.trim().length > 0;
+  });
+  if (!hasGoal) throw new OrchestrationError('invalid', FANOUT_USAGE);
+  const injected: string[] = [];
+  if (!hasMaxConcurrent) injected.push('--max-concurrent', String(workers));
+  if (!hasMaxAgents) injected.push('--max-agents', String(workers + 1));
+  if (!hasMaxTasks) injected.push('--max-tasks', String(Math.max(workers * 3, 6)));
+  return [...injected, ...passthrough];
+}
 const numeric={tokens:'tokenBudget',cost:'costBudgetNanos','time-ms':'timeBudgetMs','planning-tokens':'planningTokens','planning-cost':'planningCostNanos','planning-time-ms':'planningTimeMs','max-output-tokens':'maxOutputTokens','max-agents':'maxAgents','max-tasks':'maxTasks','max-depth':'maxDepth','max-concurrent':'maxConcurrent'} as const;
 const stringFlags=Object.fromEntries([...Object.keys(numeric),...supervisionFlags,'provider','model','planner-provider','planner-model','worker-provider','worker-model','reviewer-provider','reviewer-model','attempts','planning-repairs','routing','routing-policy'].map(key=>[key,{type:'string' as const}]));
 const actions=['plan','list','status','proposal','replay','metrics','resume','cancel','approve','revise'];
@@ -44,6 +96,7 @@ export async function runGoalCommand(args:string[],options:GoalCommandOptions={}
   const emit=(type:string,data:unknown,text:string)=>write(json?JSON.stringify({version:1,type,action,...(goalId?{goalId}:{}),data})+'\n':approvalDisplayText(text)+'\n');
   const report=(value:GoalResult)=>{emit('orchestration.goal',value,formatGoal(value,action));return value.exitCode;};
   try {
+    if(args[0]==='fanout')args=expandFanoutArgs(args);
     let parsed:ReturnType<typeof parseArgs>;try{parsed=parseArgs({args,allowPositionals:true,tokens:true,options:{...stringFlags,brain:{type:'boolean'},supervise:{type:'boolean'},json:{type:'boolean'},'allow-mutations':{type:'boolean'},'read-path':{type:'string',multiple:true},'write-path':{type:'string',multiple:true}}});}catch{throw new OrchestrationError('invalid',GOAL_USAGE);}
     if(args.length>128||args.some(arg=>arg.length>8192||/[\x00-\x1f\x7f]/.test(arg)))throw new OrchestrationError('invalid',GOAL_USAGE);
     const {positionals:p,values:v}=parsed,first=parsed.tokens?.find(token=>token.kind==='positional'),explicit=actions.includes(p[0]??'')&&(delimiter<0||first!==undefined&&first.index<delimiter);action=explicit?p.shift()!:'plan';
