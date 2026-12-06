@@ -627,6 +627,7 @@ Available keys:
   toolDisplayLimit <number>               - Tools shown expanded (0 = all)
   diffStyle <inline|unified|side-by-side> - Diff display style
   sandboxMode <auto|native|docker|off>    - Code execution sandbox
+  permissionMode <auto|auto-safe|confirm> - Default startup permission mode (current: ${config.get('permissionMode')})
   routing.enabled <bool>                  - Smart model routing
   routing.costSensitivity <0-1>           - Cost vs quality (0 = best, 1 = cheapest)
   theme <dark|light|no-color>             - Color theme
@@ -685,6 +686,13 @@ Available keys:
             }
             config.set('sandboxMode', value);
             ctx.addMessage('system', `✓ sandboxMode set to ${value}`);
+          } else if (key === 'permissionMode') {
+            if (value !== 'auto' && value !== 'auto-safe' && value !== 'confirm') {
+              ctx.addMessage('error', 'permissionMode must be auto, auto-safe, or confirm');
+              break;
+            }
+            config.set('permissionMode', value);
+            ctx.addMessage('system', `✓ permissionMode set to ${value}`);
           } else if (key === 'routing.enabled') {
             const bool = value === 'true';
             const routing = config.get('routing') ?? { enabled: false, costSensitivity: 0.3 };
@@ -726,7 +734,7 @@ Available keys:
           ctx.addMessage('error', `Failed to set ${key}: ${err instanceof Error ? err.message : String(err)}`);
         }
       } else {
-        ctx.addMessage('system', `Config: ${config.getConfigPath()}\nProviders: ${config.getConfiguredProviders().join(', ') || 'none'}\nmaxIterations: ${config.get('maxIterations')}\nsessionLogLimit: ${formatSessionLogLimit(config.get('sessionLogLimit'))} (set > 0 to cap)\n\nChange a setting with /config set <key> <value>`);
+        ctx.addMessage('system', `Config: ${config.getConfigPath()}\nProviders: ${config.getConfiguredProviders().join(', ') || 'none'}\npermissionMode: ${config.get('permissionMode')}\nmaxIterations: ${config.get('maxIterations')}\nsessionLogLimit: ${formatSessionLogLimit(config.get('sessionLogLimit'))} (set > 0 to cap)\n\nChange a setting with /config set <key> <value>`);
       }
       break;
     }
