@@ -61,6 +61,9 @@ export interface CalliopeConfig {
   // Sandbox
   sandboxMode: 'auto' | 'native' | 'docker' | 'off';
 
+  // Default startup permission mode ('auto' | 'auto-safe' | 'confirm')
+  permissionMode: 'auto' | 'auto-safe' | 'confirm';
+
   // Smart Routing
   routing?: {
     enabled: boolean;
@@ -127,6 +130,7 @@ const DEFAULT_CONFIG = {
   diffStyle: 'inline',
   circuitBreakersEnabled: false,
   sandboxMode: 'auto',
+  permissionMode: 'auto',
   sessionLogLimit: 0,  // Unlimited by default; set > 0 to cap retained session log items
 } satisfies CalliopeConfig;
 
@@ -175,6 +179,7 @@ const config = new Conf<CalliopeConfig>({
     diffStyle: { type: 'string', enum: ['inline', 'unified', 'side-by-side'] },
     circuitBreakersEnabled: { type: 'boolean' },
     sandboxMode: { type: 'string', enum: ['auto', 'native', 'docker', 'off'] },
+    permissionMode: { type: 'string', enum: ['auto', 'auto-safe', 'confirm'] },
     routing: { type: 'object', additionalProperties: false, properties: {
       enabled: { type: 'boolean' }, costSensitivity: { type: 'number', minimum: 0, maximum: 1 },
       preferredProviders: { type: 'array', items: { type: 'string' }, maxItems: 32 },
@@ -370,6 +375,11 @@ function validateConfigValue(key: keyof CalliopeConfig, value: unknown): void {
       throw new Error('sessionLogLimit must be between 0 and 100000 (0 = unlimited)');
     }
   }
+  if (key === 'permissionMode') {
+    if (value !== 'auto' && value !== 'auto-safe' && value !== 'confirm') {
+      throw new Error('permissionMode must be auto, auto-safe, or confirm');
+    }
+  }
 }
 
 /**
@@ -484,7 +494,7 @@ const SURVIVOR_KEYS = new Set<string>([
   'setupComplete', 'defaultProvider', 'defaultModel', 'providers', 'fleet',
   'maxIterations', 'maxIterationTime', 'autoSaveHistory', 'autoUpgrade',
   'collapseTools', 'toolDisplayLimit', 'diffStyle', 'circuitBreakersEnabled',
-  'sandboxMode', 'routing', 'providerHealth', 'sessionLogLimit',
+  'sandboxMode', 'permissionMode', 'routing', 'providerHealth', 'sessionLogLimit',
   // Governance (#189)
   'audit', 'budget', 'policy',
   // Plugin trust (#137)
