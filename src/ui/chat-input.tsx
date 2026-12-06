@@ -192,7 +192,7 @@ export function ChatInput({
       {/* Queue indicator */}
       {(queuedCount ?? 0) > 0 && (
         <Box>
-          <Text color={getInkColor('warning')}>📨 {queuedCount} queued</Text>
+          <Text color={getInkColor('warning')}>• {queuedCount} queued</Text>
           <Text dimColor> | #msg to send now</Text>
         </Box>
       )}

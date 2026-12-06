@@ -681,7 +681,7 @@ Available keys:
           ctx.loopCancelledRef.current = true;
           ctx.cancelActiveTurn?.();
           ctx.setLoopActive(false);
-          ctx.addMessage('system', '\u{1F6D1} Loop cancelled');
+          ctx.addMessage('system', 'Loop cancelled');
         } else {
           ctx.addMessage('system', 'No active loop to cancel');
         }
@@ -732,7 +732,7 @@ Stop a running loop with /loop stop`);
       ctx.setLoopIteration(0);
       ctx.loopCancelledRef.current = false;
 
-      ctx.addMessage('system', `\u{1F504} Agent Loop Started
+      ctx.addMessage('system', `Agent Loop Started
   Prompt: "${prompt.substring(0, 50)}${prompt.length > 50 ? '...' : ''}"
   Max iterations: ${formatIterationLimit(loopMaxIterations)}
   ${completionMatch ? `Completion promise: "${completionMatch[1]}"` : isFiniteIterationLimit(loopMaxIterations) ? 'No completion promise (runs until max iterations)' : 'No completion promise (runs until stopped)'}
@@ -751,7 +751,7 @@ Stop a running loop with /loop stop`);
           ctx.addMessage('system', 'No MCP servers registered.\n\nUsage:\n  /mcp add <url>  - Register MCP server\n  /mcp remove <id> - Remove server');
         } else {
           const list = servers.map(s => {
-            const status = s.status === 'connected' ? '\u{1F7E2}' : s.status === 'error' ? '\u{1F534}' : '⚪';
+            const status = s.status === 'connected' ? '●' : s.status === 'error' ? '✗' : '○';
             return `${status} ${s.name} (${s.tools.length} tools)\n   ${s.url}`;
           }).join('\n\n');
           ctx.addMessage('system', `MCP Servers:\n\n${list}`);
@@ -1073,10 +1073,10 @@ Stop a running loop with /loop stop`);
       const subCmd = parts[1];
       if (subCmd === 'on') {
         ctx.setDebugEnabled(true);
-        ctx.addMessage('system', '\u{1F50D} Debug logging ON (output to stderr). Use /debug off to disable.');
+        ctx.addMessage('system', 'Debug logging ON (output to stderr). Use /debug off to disable.');
       } else if (subCmd === 'off') {
         ctx.setDebugEnabled(false);
-        ctx.addMessage('system', '\u{1F50D} Debug logging OFF');
+        ctx.addMessage('system', 'Debug logging OFF');
       } else {
         // Show internal state for debugging stuck issues
         const debugInfo = [
@@ -1092,7 +1092,7 @@ Stop a running loop with /loop stop`);
           `mode: ${ctx.mode}`,
           `debugEnabled: ${ctx.debugEnabled}`,
         ];
-        ctx.addMessage('system', `\u{1F50D} Debug State:\n${debugInfo.join('\n')}\n\nUse /debug on|off to toggle logging.`);
+        ctx.addMessage('system', `Debug State:\n${debugInfo.join('\n')}\n\nUse /debug on|off to toggle logging.`);
       }
       break;
     }

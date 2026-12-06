@@ -396,11 +396,11 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       },
       onRepair: event => {
         if (event.status === 'started') {
-          ctx.addMessage('system', `🔧 Malformed tool call from local model (${event.reason}); attempting one repair…`);
+          ctx.addMessage('system', `[repair] Malformed tool call from local model (${event.reason}); attempting one repair…`);
         } else {
           ctx.ledger?.recordAction('repair', { tool: event.call.name, ...(event.corrected ? { to: event.corrected.name } : {}) }, event.status, event.status === 'ok' ? undefined : event.reason);
-          ctx.addMessage('system', event.status === 'ok' ? `🔧 Repaired tool call → ${event.corrected!.name}`
-            : event.corrected ? '🔧 Repair did not resolve the malformed call; surfacing the error.' : '🔧 Repair produced no usable tool call; surfacing the original error.');
+          ctx.addMessage('system', event.status === 'ok' ? `[repair] Repaired tool call -> ${event.corrected!.name}`
+            : event.corrected ? '[repair] Repair did not resolve the malformed call; surfacing the error.' : '[repair] Repair produced no usable tool call; surfacing the original error.');
         }
       },
       onToolStart: call => { toolProgress.start(call.id, call.name); showToolProgress(); },
@@ -413,7 +413,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
           blocked.add(call.id);
           ctx.addMessage('tool', `${call.name}: ${preview}${display}\n${decision.reason}`);
           ctx.ledger?.recordAction(call.name, call.arguments, 'blocked', decision.reason);
-        } else ctx.addMessage('tool', `⚡ ${call.name}: ${preview}${display}`);
+        } else ctx.addMessage('tool', `▸ ${call.name}: ${preview}${display}`);
       },
       beforeTool: call => {
         const args = call.arguments;
@@ -460,15 +460,15 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
           const breaker = ctx.circuitBreaker.check({ iteration: index, error: message, timestamp: new Date() });
           ctx.setBreakerHealth?.(ctx.circuitBreaker.getHealth());
           if (breaker.tripped) {
-            ctx.addMessage('system', `⚠️ Circuit breaker tripped: ${breaker.breaker}\n${breaker.message}\n\nUse /breaker resume to continue.`);
+            ctx.addMessage('system', `[!] Circuit breaker tripped: ${breaker.breaker}\n${breaker.message}\n\nUse /config set circuitBreakersEnabled false to disable.`);
             return 'stop';
           }
         }
         const { category } = classifyError(error);
         const others = getAvailableProviders().filter(p => p !== provider);
-        if (['rate_limit', 'server'].includes(category) && others.length) ctx.addMessage('system', `💡 Try switching providers: /provider ${others[0]} or /model to see alternatives`);
-        else if (['timeout', 'network'].includes(category)) ctx.addMessage('system', '💡 Network issue detected. Check connection and try again, or use /provider to switch.');
-        else if (category === 'auth') ctx.addMessage('system', "💡 Run 'calliope --setup' to reconfigure API keys.");
+        if (['rate_limit', 'server'].includes(category) && others.length) ctx.addMessage('system', `Hint: Try switching providers: /provider ${others[0]} or /model to see alternatives`);
+        else if (['timeout', 'network'].includes(category)) ctx.addMessage('system', 'Hint: Network issue detected. Check connection and try again, or use /provider to switch.');
+        else if (category === 'auth') ctx.addMessage('system', "Hint: Run 'calliope --setup' to reconfigure API keys.");
         if (ctx.circuitBreaker && ['rate_limit', 'server', 'timeout', 'network'].includes(category)) {
           ctx.addMessage('system', `Retrying... (circuit breaker will pause after ${ctx.circuitBreaker.getConfig().breakers['repeated-failure'].maxConsecutiveErrors} consecutive failures)`);
           return 'retry';
@@ -483,13 +483,13 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       ctx.validateAndRepairMessages();
     } else if (result.reason === 'iteration_limit') {
       runErrorSummary = `Reached ${maxIterations} iterations limit`;
-      ctx.addMessage('system', `⚠️ Reached ${maxIterations} iterations limit. Task may be incomplete. Adjust with /set maxIterations <number>.`);
+      ctx.addMessage('system', `[!] Reached ${maxIterations} iterations limit. Task may be incomplete. Adjust with /config set maxIterations <number>.`);
     } else if (result.reason === 'budget' && result.budget) {
       runErrorSummary = formatBudgetHalt(result.budget);
       ctx.addMessage('system', `‖ ${runErrorSummary}`);
     } else if (result.reason === 'length' || result.reason === 'empty_response') {
       runErrorSummary = result.reason === 'length' ? 'Output length limit reached repeatedly' : 'The model returned empty replies repeatedly';
-      ctx.addMessage('system', `⚠️ ${runErrorSummary}. Task may be incomplete.`);
+      ctx.addMessage('system', `[!] ${runErrorSummary}. Task may be incomplete.`);
     }
     if (runId) ctx.ledger?.finishRun(runId, runStatus, { errorSummary: runErrorSummary });
     ctx.setContextTokens(ctx.estimateContextTokens());
@@ -529,7 +529,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
     for (let i = 0; i < maxIter; i++) {
       // Check if cancelled
       if (ctx.loopCancelledRef.current || ctx.signal?.aborted) {
-        ctx.addMessage('system', '🛑 Loop cancelled by user');
+        ctx.addMessage('system', 'Loop cancelled by user.');
         loopOutcome = 'cancelled';
         break;
       }
@@ -559,7 +559,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
               ? lastMessage.content
               : JSON.stringify(lastMessage.content);
             if (content.includes(completionPromise)) {
-              ctx.addMessage('system', `🎉 Completion promise "${completionPromise}" detected! Loop finished.`);
+              ctx.addMessage('system', `✓ Completion promise "${completionPromise}" detected. Loop finished.`);
               loopOutcome = 'promise-met';
               break;
             }
@@ -568,7 +568,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
 
         // Check cancelled again after agent run
         if (ctx.loopCancelledRef.current || ctx.signal?.aborted) {
-          ctx.addMessage('system', '🛑 Loop cancelled by user');
+          ctx.addMessage('system', 'Loop cancelled by user.');
           loopOutcome = 'cancelled';
           break;
         }
@@ -580,7 +580,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
 
       } catch (error) {
         if (ctx.signal?.aborted || isCancellation(error)) {
-          ctx.addMessage('system', '🛑 Loop cancelled by user');
+          ctx.addMessage('system', 'Loop cancelled by user.');
           loopOutcome = 'cancelled';
           break;
         }
@@ -595,7 +595,7 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
       if (completionPromise) {
         ctx.addMessage('system', `[!] Loop stopped after ${completedIterations} iteration${completedIterations === 1 ? '' : 's'} without matching completion promise "${completionPromise}".`);
       } else {
-        ctx.addMessage('system', `✅ Loop completed ${completedIterations} iteration${completedIterations === 1 ? '' : 's'}.`);
+        ctx.addMessage('system', `✓ Loop completed ${completedIterations} iteration${completedIterations === 1 ? '' : 's'}.`);
       }
     }
   } finally {

@@ -418,20 +418,20 @@ describe('formatFileInfo', () => {
     expect(result).toContain('2.0MB');
   });
 
-  it('should use image icon for image files', () => {
+  it('should use image label for image files', () => {
     const filePath = path.join(tmpDir, 'pic.png');
     fs.writeFileSync(filePath, Buffer.from([0x89]));
 
     const result = formatFileInfo([filePath]);
-    expect(result).toContain('\ud83d\uddbc\ufe0f');
+    expect(result).toContain('[image]');
   });
 
-  it('should use document icon for text files', () => {
+  it('should use file label for text files', () => {
     const filePath = path.join(tmpDir, 'doc.txt');
     fs.writeFileSync(filePath, 'text');
 
     const result = formatFileInfo([filePath]);
-    expect(result).toContain('\ud83d\udcc4');
+    expect(result).toContain('[file]');
   });
 
   it('should handle multiple files separated by comma', () => {

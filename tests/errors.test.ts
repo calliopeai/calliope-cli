@@ -142,8 +142,8 @@ describe('classifyError', () => {
 describe('formatError', () => {
   it('should format network errors with suggestion', () => {
     const result = formatError(new Error('ECONNREFUSED'));
-    expect(result).toContain('🌐'); // Network icon
-    expect(result).toContain('💡');
+    expect(result).toContain('[network]');
+    expect(result).toContain('Hint:');
     expect(result).toContain('internet connection');
   });
 
@@ -285,11 +285,11 @@ describe('withRetry', () => {
   });
 
   describe('formatError enhancements', () => {
-    it('should show category-specific icons', () => {
-      expect(formatError(new Error('rate limit'))).toContain('⏱️');
-      expect(formatError(new Error('unauthorized'))).toContain('🔑');
-      expect(formatError(new Error('timeout'))).toContain('⏰');
-      expect(formatError(new Error('500 server error'))).toContain('🖥️');
+    it('should show category-specific prefixes', () => {
+      expect(formatError(new Error('rate limit'))).toContain('[rate-limit]');
+      expect(formatError(new Error('unauthorized'))).toContain('[auth]');
+      expect(formatError(new Error('timeout'))).toContain('[timeout]');
+      expect(formatError(new Error('500 server error'))).toContain('[server]');
     });
 
     it('should show auto-retry info for retryable errors', () => {

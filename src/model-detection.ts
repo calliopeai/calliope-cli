@@ -238,16 +238,16 @@ export async function resolveModelAlias(provider: LLMProvider, alias: string, si
  */
 export async function selectModelInteractively(provider: LLMProvider): Promise<string | null> {
   try {
-    console.log(`\n🔍 Discovering models for ${provider}...`);
+    console.log(`\nDiscovering models for ${provider}...`);
     
     const models = await getAvailableModels(provider);
     
     if (models.length === 0) {
-      console.log(`❌ No models found for ${provider}`);
+      console.log(`✗ No models found for ${provider}`);
       return null;
     }
 
-    console.log(`✨ Found ${models.length} models\n`);
+    console.log(`✓ Found ${models.length} models\n`);
 
     const choices: Array<{ name: string; value: string | null; description: string }> = models.map(model => ({
       name: formatModelChoice(model),
@@ -257,7 +257,7 @@ export async function selectModelInteractively(provider: LLMProvider): Promise<s
 
     // Add option to cancel
     choices.push({
-      name: '❌ Cancel',
+      name: 'Cancel',
       value: null,
       description: 'Keep current model',
     });
@@ -271,7 +271,7 @@ export async function selectModelInteractively(provider: LLMProvider): Promise<s
 
     return selectedModel;
   } catch (error) {
-    console.log(`❌ Failed to fetch models for ${provider}: ${error instanceof Error ? error.message : String(error)}`);
+    console.log(`✗ Failed to fetch models for ${provider}: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
 }

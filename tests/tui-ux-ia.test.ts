@@ -17,6 +17,13 @@ import { ChatInput } from '../src/ui/chat-input.js';
 import { InputRegion } from '../src/ui/regions/input-region.js';
 import { StatusBar } from '../src/ui/status-bar.js';
 import { renderBootFooter } from '../src/ui/boot-splash.js';
+import { TOOL_ICONS as STYLE_TOOL_ICONS, STATUS_ICONS } from '../src/styles.js';
+import { TOOL_ICONS as MSG_TOOL_ICONS } from '../src/ui/messages.js';
+import { executeTool } from '../src/tools.js';
+import { addToScope, removeFromScope } from '../src/scope.js';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 const h = React.createElement;
 const tick = () => new Promise(resolve => setTimeout(resolve, 25));
@@ -227,5 +234,29 @@ describe('ChatInput placeholder, live / palette, StatusBar & boot footer (#580)'
     }).join('\n');
     expect(footer).toContain('Ctrl+C exit');
     expect(footer).not.toContain('Esc exit');
+  });
+
+  it('uses plain typographic formatting (no color emojis) in list_files and tool/status icons', async () => {
+    const emojiRe = /[\u{1F300}-\u{1FAFF}]/u;
+    for (const icon of [...Object.values(STYLE_TOOL_ICONS), ...Object.values(MSG_TOOL_ICONS), ...Object.values(STATUS_ICONS)]) {
+      expect(icon).not.toMatch(emojiRe);
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'calliope-list-files-'));
+    addToScope(tmpDir);
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'subdir'));
+      fs.writeFileSync(path.join(tmpDir, 'notes.txt'), 'hi');
+      const res = await executeTool(
+        { id: 't1', name: 'list_files', arguments: { path: tmpDir } },
+        tmpDir,
+      );
+      expect(res.result).toContain('subdir/');
+      expect(res.result).toContain('notes.txt');
+      expect(res.result).not.toMatch(emojiRe);
+    } finally {
+      removeFromScope(tmpDir);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

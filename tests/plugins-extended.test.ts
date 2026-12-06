@@ -390,7 +390,7 @@ describe('getPluginListFormatted - disabled plugin status', () => {
     const formatted = pluginManager.getPluginListFormatted();
     expect(formatted).toContain('pausable');
     // The disabled (no error) status should show the pause emoji
-    expect(formatted).toContain('⏸️');
+    expect(formatted).toContain('⏸');
   });
 });
 
