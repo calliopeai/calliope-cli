@@ -1,7 +1,30 @@
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 
 /** Children using this helper are spawned in their own process group on POSIX. */
 export const detachedProcess = process.platform !== 'win32';
+
+/** Terminate a child and its descendants (POSIX process group or Windows taskkill /T /F). */
+export function terminateProcessTree(
+  child: ChildProcess,
+  kind: NodeJS.Signals,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  try {
+    if (platform === 'win32' && child.pid) {
+      if (kind === 'SIGKILL') {
+        try {
+          const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+          killer.on('error', () => { /* best-effort */ });
+        } catch { /* fall through to direct kill */ }
+      }
+      child.kill(kind);
+    } else if (platform !== 'win32' && child.pid) {
+      process.kill(-child.pid, kind);
+    } else {
+      child.kill(kind);
+    }
+  } catch { /* The process/group may have already exited. */ }
+}
 
 /** Await this at process completion so early parent exit cannot strand children. */
 export function bindProcessCancellation(
@@ -10,12 +33,7 @@ export function bindProcessCancellation(
   if (!signal) return Promise.resolve();
   return new Promise(resolve => {
     let cancelling = false;
-    const kill = (kind: NodeJS.Signals) => {
-      try {
-        if (detachedProcess && child.pid) process.kill(-child.pid, kind);
-        else child.kill(kind);
-      } catch { /* The process/group may have already exited. */ }
-    };
+    const kill = (kind: NodeJS.Signals) => terminateProcessTree(child, kind);
     const abort = () => {
       cancelling = true;
       onCancel?.();
