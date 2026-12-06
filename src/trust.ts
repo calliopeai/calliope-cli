@@ -29,6 +29,7 @@ const SECURITY_LOCKED_SETTINGS = [
   'confirmMode',
   'circuitBreakersEnabled',
   'skipPermissions',
+  'permissionMode',
 ];
 
 // ============================================================================
