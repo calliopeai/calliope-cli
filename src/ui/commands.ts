@@ -34,6 +34,8 @@ import { getModelContextLimit } from '../model-detection.js';
 import type { ModelInfo } from '../model-detection.js';
 import type { Session } from '../storage.js';
 import type { UIMessage, SessionStats, ThinkingState, ConversationSnapshot } from './types.js';
+import { formatHelp, suggestSimilarCommands } from './help.js';
+import { SLASH_COMMANDS } from './completions.js';
 
 // ============================================================================
 // Command registry
@@ -240,89 +242,7 @@ export async function handleCommand(cmd: string, ctx: CommandContext): Promise<v
 
   switch (command) {
     case '/help': {
-      let help = `Session
-  /help                       Show this help
-  /status                     Provider, model, tokens, terminal, fleet
-  /clear                      Clear the conversation
-  /exit                       Exit Calliope (alias /quit)
-
-Model & Mode
-  /model [name|list]          Switch model, or list/pick available models
-  /provider [name|list]       Switch provider, or list providers
-  /doctor [providers|provider <name>]   Provider health; --probe checks discovery
-  /defaults [save|reset]     Inspect or persist project model defaults
-  /once --provider <name> -- <prompt>   Override one turn (also --model)
-  /mode [plan|hybrid|work|auto-safe|auto]  Switch execution mode (Shift+Tab cycles modes)
-
-Conversation
-  /undo                       Undo the last change (up to 10 steps)
-  /rewind [list|conversation] Rewind last turn + revert workspace to last git checkpoint
-  /branch [name]             Branch and switch conversation with current tool state
-  /checkout <id|name>         Switch conversation; workspace files stay in place
-  /diff <id|name>             Compare another conversation with the current one
-  /replay [revision]          Read recorded conversation without executing tools
-  /auto [on|safe|off]         Run without prompts (safe prompts on critical risk; default: on)
-  /permissions [off|critical|on|list|reset|revoke <id>]  Control prompts and saved approvals
-  /brain init|status|ingest|search|entity|neighbors|path  Project knowledge
-  /kg search|graph           Knowledge graph
-  /improve history|propose|run|rollback [--run <id>]  Bounded improvement cycles
-  /orchestrate <goal>        Plan, review and run within one goal budget
-  /orchestrate fanout [--workers 1..8] <goal>  Parallel worker fan-out shorthand
-  /orchestrate <goal> --worker-provider NAME --worker-model ID --reviewer-provider NAME --reviewer-model ID --attempts 1..4
-  /orchestrate <goal> --supervise --isolation-image sha256:ID --principle robustness
-    --controller-provider NAME --controller-model ID [--supervision-reviewer-provider NAME --supervision-reviewer-model ID]
-  /orchestrate status|proposal|replay|resume|cancel <id>  Inspect or control a goal
-  /orchestrate approve <id> <hash>  Review and approve the exact proposal
-  /orchestrate revise <id> <plan>   Correct a proposal before execution
-  /run <plan> --dry-run       Validate a task plan without starting agents
-  /run prepare <plan>         Record an inactive orchestration run
-  /run <plan>                 Execute a reviewed task graph with tool approvals
-  /run execute|resume <id>     Start or resume bounded workers
-  /run retry|accept <id> <task> Retry work or accept recorded evidence
-  /run status|approve|cancel <id>  Inspect or review a prepared run
-  /agents hud agents|workflows|off  Choose compact live progress
-  /agents fanout [--workers 1..8] <goal>  Parallel worker fan-out (alias for /orchestrate fanout)
-  /agents [tree] [run-id]      Inspect declared agents
-  /agents stop|retry <agent> --run <id>  Control a bounded agent
-  /agents spawn <children.json> --run <id>  Review and execute bounded children
-  /agents spawn --resume <hash> --run <id>  Recover an approved child admission
-  /tasks [graph] [run-id]      Inspect task dependencies
-  /tools [list|last|output-id] Inspect retained tool output; expand/collapse and page
-  /export [file.json|file.md]  Save private history JSON or readable markdown
-  /import <file.json>         Validate and import into a separate inactive session
-  /new                       Start a separate session
-  /sessions                  List saved sessions
-  /resume [sessionId]         Resume validated conversation and tool context
-  /compact [status]           Compress conversation context; status shows a summary
-
-Workspace
-  /scope [add|remove <dir>]   File-access scope (also details|reset)
-  /memory [init|add|show]     Project memory (CALLIOPE.md)
-  /trust [add|remove|list]    Project trust registry
-  /restore [<path> [index]]   List checkpoints, or restore a file
-
-Extend
-  /mcp [add|remove|tools]     MCP servers
-  /skills [add|remove]        Agent skills
-
-System
-  /config [set <key> <value>] Show or change settings (maxIterations, sessionLogLimit, diffStyle, theme)
-  /setup                      Reconfigure Calliope
-  /cost                       Cost tracking summary
-  /loop ["prompt"|stop]       Iterative agent loop
-  /debug [on|off]             Debug state/logging`;
-
-      if (fleetConfigured()) {
-        help += `
-
-Fleet
-  /fleet [message|disable]    Multi-agent fleet coordination`;
-      }
-
-      help += `
-
-File references: @filename, ./path, /absolute/path`;
-      ctx.addMessage('system', help);
+      ctx.addMessage('system', formatHelp(parts[1], { fleetEnabled: fleetConfigured() }));
       break;
     }
 
@@ -1266,7 +1186,12 @@ Stop a running loop with /loop stop`);
     case '/quit':
       process.exit(0);
 
-    default:
-      ctx.addMessage('error', `Unknown command: ${command}. Type /help for help.`);
+    default: {
+      const suggestions = suggestSimilarCommands(command, SLASH_COMMANDS);
+      const hint = suggestions.length > 0
+        ? ` Did you mean ${suggestions.join(' or ')}?`
+        : '';
+      ctx.addMessage('error', `Unknown command: ${command}.${hint} Type /help for available commands.`);
+    }
   }
 }

@@ -14,7 +14,7 @@ import type { Mode } from '../types.js';
 // ============================================================================
 
 const BASE_SLASH_COMMANDS = [
-  '/help',
+  '/help', '/help modes', '/help agents', '/help sessions', '/help safety', '/help shortcuts', '/help all',
   '/status',
   '/clear',
   '/exit',
@@ -181,6 +181,123 @@ export function getSmartCommandSuggestions(ctx: CommandSuggestionContext): strin
   suggestions.push(...matchingPrioritized, ...matchingAll);
 
   return suggestions.slice(0, 6);
+}
+
+/** Concise one-line descriptions shown alongside live slash-command completions. */
+export const COMMAND_DESCRIPTIONS: Record<string, string> = {
+  '/help': 'Show command overview or /help <topic>',
+  '/help modes': 'Compare plan, hybrid, work, auto-safe, and auto modes',
+  '/help agents': 'Fan-out, orchestration, panels, and HUD controls',
+  '/help sessions': 'Sessions, branching, undo, rewind, and compaction',
+  '/help safety': 'Permissions, scope, trust, sandbox, and checkpoints',
+  '/help shortcuts': 'Keyboard shortcuts and queue-mode controls',
+  '/help all': 'Full command reference',
+  '/status': 'Show provider, model, tokens, mode, and sandbox status',
+  '/model': 'Switch model or browse live models',
+  '/model list': 'Browse and pick from live models',
+  '/provider': 'Switch provider or list configured providers',
+  '/provider list': 'List configured providers',
+  '/mode': 'Switch execution mode (Shift+Tab cycles)',
+  '/mode auto': 'Run directly without per-tool prompts (default)',
+  '/mode auto-safe': 'Prompt only before critical-risk operations',
+  '/mode work': 'Execute directly; confirm high- and critical-risk tools',
+  '/mode hybrid': 'Plan complex work first, then confirm changes',
+  '/mode plan': 'Read-only planning mode',
+  '/auto': 'Toggle auto, auto-safe, or confirm prompts',
+  '/permissions': 'Control confirmation tier and saved approvals',
+  '/agents': 'Inspect or control subagents and HUD',
+  '/agents fanout': 'Fan out 1..8 parallel subagents on a goal',
+  '/agents hud': 'Switch live HUD mode (agents|workflows|off)',
+  '/orchestrate': 'Plan, review, and run a budgeted multi-step goal',
+  '/orchestrate fanout': 'Fan out parallel subagents on a goal',
+  '/panel': 'Run a multi-model advisory panel',
+  '/panel discover': 'Search live models across providers',
+  '/run': 'Validate or run a task graph plan',
+  '/tasks': 'Inspect task graph dependencies',
+  '/tools': 'Inspect retained tool outputs',
+  '/clear': 'Clear current conversation',
+  '/compact': 'Compress conversation context to free tokens',
+  '/undo': 'Undo the last conversational change',
+  '/rewind': 'Rewind turn and revert workspace checkpoint',
+  '/branch': 'Branch conversation with current state',
+  '/checkout': 'Switch to another conversation branch',
+  '/diff': 'Compare conversations',
+  '/replay': 'Read recorded conversation without executing tools',
+  '/new': 'Start a new session',
+  '/sessions': 'List saved sessions',
+  '/resume': 'Resume a saved session',
+  '/export': 'Export conversation to JSON or markdown',
+  '/import': 'Import a conversation JSON file',
+  '/scope': 'Manage allowed workspace directories',
+  '/memory': 'Manage project memory (CALLIOPE.md)',
+  '/trust': 'Manage trusted project registry',
+  '/restore': 'List or restore git checkpoints',
+  '/brain': 'Project knowledge brain commands',
+  '/kg': 'Knowledge graph search and inspection',
+  '/improve': 'Run bounded improvement cycles',
+  '/mcp': 'Manage MCP servers and tools',
+  '/skills': 'Manage installed agent skills',
+  '/config': 'View or change persistent settings',
+  '/doctor': 'Run provider and credential diagnostics',
+  '/defaults': 'Inspect or save project model defaults',
+  '/once': 'Override provider or model for one turn',
+  '/cost': 'Show session and provider spend summary',
+  '/loop': 'Start or stop an iterative agent loop',
+  '/setup': 'Run interactive provider setup',
+  '/debug': 'Toggle debug logging',
+  '/fleet': 'Coordinate with fleet channel agents',
+  '/exit': 'Exit Calliope',
+};
+
+const CURATED_TOP_COMMANDS = [
+  '/help',
+  '/status',
+  '/mode',
+  '/model',
+  '/agents fanout',
+  '/panel',
+  '/compact',
+  '/rewind',
+];
+
+/**
+ * Live slash-command suggestions as the user types `/...`.
+ * Supports both root command filtering (`/mo` -> `/mode`, `/model`) and
+ * subcommand filtering (`/help ` -> `/help modes`, `/help agents`, ...).
+ */
+export function getLiveSlashSuggestions(
+  input: string,
+  ctx: Omit<CommandSuggestionContext, 'input'>,
+): string[] {
+  if (!input.startsWith('/')) return [];
+  const lower = input.toLowerCase();
+
+  // Bare `/` shows curated everyday commands (plus context-aware priority like /compact)
+  if (lower === '/') {
+    const items: string[] = [];
+    if (ctx.contextPercentage > 70) items.push('/compact');
+    for (const cmd of CURATED_TOP_COMMANDS) {
+      if (!items.includes(cmd)) items.push(cmd);
+    }
+    return items.slice(0, 6);
+  }
+
+  // If the user typed a space (subcommand prefix like `/mode ` or `/help `),
+  // match full entries in SLASH_COMMANDS first.
+  if (lower.includes(' ')) {
+    return SLASH_COMMANDS
+      .filter(cmd => cmd.toLowerCase().startsWith(lower))
+      .slice(0, 6);
+  }
+
+  // Single token `/...`: use smart prioritization across top-level commands,
+  // then fall back to substring matches if prefix matches are sparse.
+  const smart = getSmartCommandSuggestions({ ...ctx, input });
+  if (smart.length >= 6) return smart;
+
+  const extra = [...new Set(SLASH_COMMANDS.map(c => c.split(' ')[0]!))]
+    .filter(cmd => cmd.toLowerCase().includes(lower.slice(1)) && !smart.includes(cmd));
+  return [...smart, ...extra].slice(0, 6);
 }
 
 // ============================================================================

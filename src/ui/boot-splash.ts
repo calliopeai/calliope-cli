@@ -338,7 +338,7 @@ export function renderBootFooter(options: BootFooterOptions): string[] {
   const providerSpec = `${options.provider}:${options.model}${options.providerNote ?? ''}`;
   const branchSegment = options.branch ? `  ·  ${options.branch}` : '';
   const tagline = options.tagline || 'SECURE PRIVATE INTELLIGENCE';
-  const hints = '/help · /panel · Shift+Tab mode · Esc exit';
+  const hints = '/help · /panel · Shift+Tab mode · Ctrl+C exit';
 
   if (!useColor) {
     const lines = [

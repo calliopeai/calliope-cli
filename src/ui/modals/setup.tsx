@@ -75,8 +75,8 @@ export function ApiKeySetup({
 // ============================================================================
 
 export function KeybindingsModal({ onClose }: { onClose: () => void }) {
-  useInput((input, key) => {
-    if (key.escape || key.return || input === 'q') onClose();
+  useInput(() => {
+    onClose();
   });
 
   return (
@@ -87,25 +87,25 @@ export function KeybindingsModal({ onClose }: { onClose: () => void }) {
       <Text>  Enter          Submit message</Text>
       <Text>  Alt/Ctrl+Enter Insert newline (multiline)</Text>
       <Text>  Shift+Tab      Cycle modes (plan/hybrid/work/auto-safe/auto)</Text>
-      <Text>  Esc            Cancel operation / show hint</Text>
-      <Text>  Ctrl+C         Exit</Text>
+      <Text>  Tab            Complete commands, @file mentions, and paths</Text>
       <Text>  ↑/↓            Navigate input history</Text>
-      <Text>  Tab            Auto-complete commands/paths</Text>
+      <Text>  Ctrl+A/E       Start / end of line</Text>
       <Text>  Ctrl+U         Clear input line</Text>
+      <Text>  Esc            Cancel active turn</Text>
+      <Text>  Ctrl+C (x2)    Cancel turn; press twice within 2s to exit</Text>
       <Text> </Text>
       <Text bold color={getInkColor('system')}>During Processing (queue mode):</Text>
-      <Text>  Enter          Queue message for later</Text>
-      <Text>  !message       Send directly (interrupt agent)</Text>
+      <Text>  Enter          Queue message for next turn</Text>
+      <Text>  #message       Send directly (interrupt agent)</Text>
       <Text>  ↑/↓            Edit queued messages</Text>
       <Text>  Ctrl+D         Delete queued message</Text>
       <Text> </Text>
       <Text bold color={getInkColor('system')}>Quick Commands:</Text>
-      <Text>  /keys          This help</Text>
-      <Text>  /work          Switch to work mode</Text>
-      <Text>  /plan          Switch to plan mode</Text>
-      <Text>  /flush         Force-process queue</Text>
-      <Text>  /unstick       Reset stuck state</Text>
-      <Text>  /debug on/off  Toggle debug mode</Text>
+      <Text>  /help [topic]  Help overview (modes, agents, sessions, safety, shortcuts)</Text>
+      <Text>  /mode auto-safe Prompt only on critical-risk operations</Text>
+      <Text>  /agents fanout Fan out parallel subagents on a goal</Text>
+      <Text>  /rewind        Undo last turn + restore git checkpoint</Text>
+      <Text>  /status        Provider, model, tokens, mode, and sandbox</Text>
       <Text> </Text>
       <Text dimColor>Press any key to close...</Text>
     </Box>
