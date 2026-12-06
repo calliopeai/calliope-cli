@@ -210,6 +210,13 @@ describe('Trust Registry', () => {
       expect(violations[0]).toContain('skipPermissions');
     });
 
+    it('should catch permissionMode override', () => {
+      const violations = validateProjectConfig({ permissionMode: 'auto' });
+      expect(violations).toHaveLength(1);
+      expect(violations[0]).toContain('permissionMode');
+      expect(violations[0]).toContain('security-locked');
+    });
+
     it('should report multiple violations at once', () => {
       const violations = validateProjectConfig({
         confirmMode: false,

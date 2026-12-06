@@ -33,6 +33,7 @@ Defaults are the values applied when a key is absent.
 | `diffStyle` | string | `inline` | Diff display: `inline`, `unified`, or `side-by-side`. |
 | `circuitBreakersEnabled` | boolean | `false` | Enable runaway-loop guardrails. See [Features](./features.md#circuit-breakers). |
 | `sandboxMode` | string | `auto` | Code/shell sandbox: `auto`, `native`, `docker`, or `off`. |
+| `permissionMode` | string | `auto` | Default startup permission mode: `auto`, `auto-safe`, or `confirm` (overridden by `CALLIOPE_PERMISSION_MODE` and CLI flags). |
 | `routing` | object | *(unset)* | Live model eligibility with optional health/cost/latency optimization. `enabled`, `costSensitivity` (0–1), `preferredProviders`, `providerPool`, `discoveryTimeoutMs`. See [Routing](routing.md) for scoring, defaults and evidence limits. |
 | `sessionLogLimit` | number | `0` | Cap retained session-log items (`0` = unlimited; range 0-100000). |
 | `audit` | object | *(on)* | Audit run log: `{ "enabled": boolean, "dir": string, "retention": number }`. On by default. See [Governance](./governance.md#audit-run-logs). |
@@ -50,6 +51,7 @@ Defaults are the values applied when a key is absent.
 /config set toolDisplayLimit 5
 /config set diffStyle side-by-side
 /config set sandboxMode docker
+/config set permissionMode auto-safe
 /config set routing.enabled true
 /config set routing.costSensitivity 0.3
 /config set theme light

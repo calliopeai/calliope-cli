@@ -72,31 +72,65 @@ const args = delimiter < 0 ? rawArgs : rawArgs.slice(0, delimiter);
 export type StartupPermissionMode = 'auto' | 'auto-safe' | 'confirm';
 
 /**
- * Resolve the interactive/headless permission mode from CLI flags (last flag wins).
- * - Default / `--auto` / `--allow-critical` / `-g` / `--god-mode`: `'auto'` (skip confirmation prompts)
- * - `--auto-safe` / `--confirm-critical`: `'auto-safe'` (auto mode, prompt/block on critical risk only)
- * - `--confirm` / `--no-auto`: `'confirm'` (hybrid mode with confirmation prompts)
+ * Parse a permission mode string from `CALLIOPE_PERMISSION_MODE` or config.
+ * Throws on invalid values so misconfigured environments fail closed.
  */
-export function resolvePermissionMode(argv: readonly string[]): StartupPermissionMode {
-  let mode: StartupPermissionMode = 'auto';
+export function parsePermissionModeValue(raw: string): StartupPermissionMode {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'auto' || normalized === 'allow-critical' || normalized === 'god-mode') return 'auto';
+  if (normalized === 'auto-safe' || normalized === 'confirm-critical') return 'auto-safe';
+  if (normalized === 'confirm' || normalized === 'no-auto') return 'confirm';
+  throw new Error(
+    `Invalid CALLIOPE_PERMISSION_MODE "${raw}". Expected one of: auto, auto-safe (or confirm-critical), confirm (or no-auto).`
+  );
+}
+
+/**
+ * Resolve the interactive/headless permission mode.
+ * Precedence: explicit CLI flags (last flag wins) > `CALLIOPE_PERMISSION_MODE` > config `permissionMode` > `'auto'`.
+ * Invalid `CALLIOPE_PERMISSION_MODE` fails closed by throwing an error.
+ */
+export function resolvePermissionMode(
+  argv: readonly string[],
+  options?: { env?: NodeJS.ProcessEnv; configDefault?: StartupPermissionMode },
+): StartupPermissionMode {
+  let flagMode: StartupPermissionMode | undefined;
   for (const arg of argv) {
-    if (arg === '--confirm' || arg === '--no-auto') mode = 'confirm';
-    else if (arg === '--auto-safe' || arg === '--confirm-critical') mode = 'auto-safe';
-    else if (arg === '--god-mode' || arg === '-g' || arg === '--auto' || arg === '--allow-critical') mode = 'auto';
+    if (arg === '--confirm' || arg === '--no-auto') flagMode = 'confirm';
+    else if (arg === '--auto-safe' || arg === '--confirm-critical') flagMode = 'auto-safe';
+    else if (arg === '--god-mode' || arg === '-g' || arg === '--auto' || arg === '--allow-critical') flagMode = 'auto';
   }
-  return mode;
+  const envRaw = options?.env?.CALLIOPE_PERMISSION_MODE;
+  const envMode = envRaw !== undefined && envRaw.trim() !== ''
+    ? parsePermissionModeValue(envRaw)
+    : undefined;
+  if (flagMode !== undefined) return flagMode;
+  if (envMode !== undefined) return envMode;
+  if (options?.configDefault) return options.configDefault;
+  return 'auto';
 }
 
 /**
  * Resolve whether interactive confirmation prompts are skipped.
  * Auto mode is the default; `--confirm` / `--no-auto` opt into confirmation prompts.
  */
-export function resolveSkipPermissions(argv: readonly string[]): boolean {
-  return resolvePermissionMode(argv) !== 'confirm';
+export function resolveSkipPermissions(
+  argv: readonly string[],
+  options?: { env?: NodeJS.ProcessEnv; configDefault?: StartupPermissionMode },
+): boolean {
+  return resolvePermissionMode(argv, options) !== 'confirm';
 }
 
-// Auto mode is enabled by default (skip permission prompts unless --confirm / --no-auto)
-const startupPermissionMode = resolvePermissionMode(args);
+function safeStartupPermissionMode(): StartupPermissionMode {
+  try {
+    return resolvePermissionMode(args, { env: process.env, configDefault: config.get('permissionMode') });
+  } catch {
+    return 'confirm'; // Fail closed for module-level snapshot if CALLIOPE_PERMISSION_MODE is invalid; main() exits 2.
+  }
+}
+
+// Auto mode is enabled by default (skip permission prompts unless --confirm / --no-auto / env / config)
+const startupPermissionMode = safeStartupPermissionMode();
 const skipPermissions = startupPermissionMode !== 'confirm';
 const confirmCritical = startupPermissionMode === 'auto-safe';
 
@@ -397,11 +431,24 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  // Validate permission mode from CLI flags > CALLIOPE_PERMISSION_MODE > config.permissionMode (fail closed on invalid env)
+  let resolvedPermissionMode: StartupPermissionMode;
+  try {
+    resolvedPermissionMode = resolvePermissionMode(args, { env: process.env, configDefault: config.get('permissionMode') });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Invalid permission mode';
+    if (useHeadless && args.includes('--json')) console.log(JSON.stringify({ type: 'error', timestamp: new Date().toISOString(), data: { message } }));
+    else console.error(message);
+    return completeCommand(2);
+  }
+  const effectiveSkipPermissions = resolvedPermissionMode !== 'confirm';
+  const effectiveConfirmCritical = resolvedPermissionMode === 'auto-safe';
+
   // Headless startup never opens interactive setup or writes banner text to JSON.
-  if (useHeadless) return startCLI({ skipPermissions, confirmCritical });
+  if (useHeadless) return startCLI({ skipPermissions: effectiveSkipPermissions, confirmCritical: effectiveConfirmCritical });
 
   // Show notice when explicit god-mode flag is passed (status bar always indicates * Auto)
-  if (skipPermissions && (args.includes('--god-mode') || args.includes('-g'))) {
+  if (effectiveSkipPermissions && (args.includes('--god-mode') || args.includes('-g'))) {
     console.log(`${getPaletteColor('accent')}* AUTO MODE ENABLED${colors.reset}`);
     console.log(`${colors.dim}   Tools execute without confirmation. Use wisely.${colors.reset}`);
     console.log();
@@ -443,7 +490,7 @@ async function main(): Promise<void> {
   }
 
   // Start the CLI
-  await startCLI({ skipPermissions, confirmCritical });
+  await startCLI({ skipPermissions: effectiveSkipPermissions, confirmCritical: effectiveConfirmCritical });
 }
 
 async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: boolean } = {}): Promise<void> {
@@ -741,6 +788,7 @@ ${bold('ENVIRONMENT VARIABLES')}
   (global). Existing values are never overwritten.
 
   CALLIOPE_PROVIDER / CALLIOPE_MODEL  Defaults below explicit session/turn choices
+  CALLIOPE_PERMISSION_MODE  Default permission mode (auto | auto-safe | confirm)
   CALLIOPE_MAX_RETRIES  Override --max-retries default (headless mode)
   CALLIOPE_MAX_COST     Default for --max-cost when the flag is absent
   CALLIOPE_MAX_TIME     Default for --max-time when the flag is absent
