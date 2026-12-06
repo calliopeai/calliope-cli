@@ -27,7 +27,7 @@ import { resetRunLogs } from '../src/runlog.js';
 import type { ToolCall } from '../src/types.js';
 
 vi.stubEnv('CALLIOPE_NO_AUTORUN', '1');
-const { resolveSkipPermissions, resolvePermissionMode } = await import('../src/bin.js');
+const { resolveSkipPermissions, resolvePermissionMode, parsePermissionModeValue } = await import('../src/bin.js');
 
 describe('resolvePermissionMode and resolveSkipPermissions CLI flag defaults', () => {
   it('defaults to auto mode (skipPermissions = true) with no flags', () => {
@@ -71,6 +71,32 @@ describe('resolvePermissionMode and resolveSkipPermissions CLI flag defaults', (
     expect(resolvePermissionMode(['--auto-safe', '--allow-critical'])).toBe('auto');
     expect(resolvePermissionMode(['--confirm-critical', '--allow-critical'])).toBe('auto');
     expect(resolvePermissionMode(['--confirm-critical', '--confirm'])).toBe('confirm');
+  });
+
+  it('applies precedence: CLI flags > CALLIOPE_PERMISSION_MODE > config.permissionMode > auto', () => {
+    expect(resolvePermissionMode([], { env: {}, configDefault: 'auto-safe' })).toBe('auto-safe');
+    expect(resolvePermissionMode([], { env: {}, configDefault: 'confirm' })).toBe('confirm');
+    expect(resolvePermissionMode([], { env: { CALLIOPE_PERMISSION_MODE: 'auto-safe' }, configDefault: 'auto' })).toBe('auto-safe');
+    expect(resolvePermissionMode([], { env: { CALLIOPE_PERMISSION_MODE: 'confirm-critical' }, configDefault: 'auto' })).toBe('auto-safe');
+    expect(resolvePermissionMode([], { env: { CALLIOPE_PERMISSION_MODE: 'no-auto' }, configDefault: 'auto' })).toBe('confirm');
+    expect(resolvePermissionMode(['--allow-critical'], { env: { CALLIOPE_PERMISSION_MODE: 'auto-safe' }, configDefault: 'confirm' })).toBe('auto');
+    expect(resolvePermissionMode(['--confirm'], { env: { CALLIOPE_PERMISSION_MODE: 'auto' }, configDefault: 'auto' })).toBe('confirm');
+  });
+
+  it('fails closed on invalid CALLIOPE_PERMISSION_MODE values', () => {
+    expect(() => parsePermissionModeValue('invalid-mode')).toThrow(/Invalid CALLIOPE_PERMISSION_MODE/);
+    expect(() => resolvePermissionMode([], { env: { CALLIOPE_PERMISSION_MODE: 'bogus' } })).toThrow(/Invalid CALLIOPE_PERMISSION_MODE/);
+  });
+
+  it('persists permissionMode in config and survives migrateV3()', () => {
+    config.resetConfig();
+    expect(config.get('permissionMode')).toBe('auto');
+    config.set('permissionMode', 'auto-safe');
+    expect(config.get('permissionMode')).toBe('auto-safe');
+    config.migrateV3();
+    expect(config.get('permissionMode')).toBe('auto-safe');
+    expect(() => config.set('permissionMode', 'invalid' as unknown as 'auto')).toThrow(/permissionMode must be/);
+    config.resetConfig();
   });
 });
 
