@@ -26,6 +26,19 @@ export interface ProviderCred {
   project?: string;
 }
 
+export interface TelemetryConfig {
+  enabled?: boolean;
+  serviceName?: string;
+  otelEndpoint?: string;
+  otelTracesEndpoint?: string;
+  otelMetricsEndpoint?: string;
+  otelHeaders?: Record<string, string>;
+  captureContent?: boolean;
+  metricsPort?: number;
+  metricsHost?: string;
+  pushgatewayUrl?: string;
+}
+
 export interface CalliopeConfig {
   chatgptFallback?: { model: string; maxProjectCostUsd: number; maxOutputTokens: number; cooldownSeconds: number } | null;
   // Setup state
@@ -116,6 +129,8 @@ export interface CalliopeConfig {
   plugins?: {
     devTrustLocal?: string[];
   };
+  // OpenTelemetry (OTLP) & Prometheus observability (#581) — opt-in, off by default.
+  telemetry?: TelemetryConfig;
 }
 
 const DEFAULT_CONFIG = {
@@ -202,6 +217,7 @@ const config = new Conf<CalliopeConfig>({
     budget: { type: 'object' },
     policy: { type: 'object' },
     plugins: { type: 'object' },
+    telemetry: { type: 'object' },
   },
 });
 
@@ -499,6 +515,8 @@ const SURVIVOR_KEYS = new Set<string>([
   'audit', 'budget', 'policy',
   // Plugin trust (#137)
   'plugins',
+  // Observability (#581)
+  'telemetry',
 ]);
 
 /**
