@@ -10,12 +10,23 @@ import { throwIfCancelled } from '../cancellation.js';
 import { bindProcessCancellation, detachedProcess } from '../process-cancellation.js';
 import { spawn, execFileSync } from 'child_process';
 import * as os from 'os';
+import {
+  isWindowsJobSandboxAvailable,
+  resetWindowsDetectionCache,
+  executeWithWindowsJob,
+} from './windows.js';
+
+export {
+  isWindowsJobSandboxAvailable,
+  sanitizeWindowsSandboxEnv,
+  buildWindowsJobScript,
+} from './windows.js';
 
 // ============================================================================
 // Types
 // ============================================================================
 
-export type SandboxBackend = 'seatbelt' | 'landlock' | 'none';
+export type SandboxBackend = 'seatbelt' | 'landlock' | 'windows-job' | 'none';
 
 export interface NativeSandboxResult {
   stdout: string;
@@ -212,7 +223,7 @@ export function isLandlockAvailable(): boolean {
  * Check if any native sandbox backend is available
  */
 export function isNativeSandboxAvailable(): boolean {
-  return isSeatbeltAvailable() || isLandlockAvailable();
+  return isSeatbeltAvailable() || isLandlockAvailable() || isWindowsJobSandboxAvailable();
 }
 
 /**
@@ -221,6 +232,7 @@ export function isNativeSandboxAvailable(): boolean {
 export function getAvailableBackend(): SandboxBackend {
   if (isSeatbeltAvailable()) return 'seatbelt';
   if (isLandlockAvailable()) return 'landlock';
+  if (isWindowsJobSandboxAvailable()) return 'windows-job';
   return 'none';
 }
 
@@ -245,11 +257,16 @@ export function getSandboxStatus(): {
     case 'landlock':
       description = 'Linux Landlock - kernel-level filesystem sandboxing';
       break;
+    case 'windows-job':
+      description = 'Windows Job Object containment - process-tree kill-on-close, process limit, sanitized env (use Docker for full filesystem/network isolation)';
+      break;
     case 'none':
       if (platform === 'darwin') {
         description = 'sandbox-exec not found on this macOS system';
       } else if (platform === 'linux') {
         description = 'Landlock not available (requires Linux 5.13+, not yet implemented)';
+      } else if (platform === 'win32') {
+        description = 'Windows Job Object backend unavailable (powershell.exe not found)';
       } else {
         description = `No native sandbox available for ${platform}`;
       }
@@ -285,6 +302,8 @@ export function executeInNativeSandbox(
   switch (backend) {
     case 'seatbelt':
       return executeWithSeatbelt(command, cwd, options).then(result => { throwIfCancelled(options.signal); return result; });
+    case 'windows-job':
+      return executeWithWindowsJob(command, cwd, options).then(result => { throwIfCancelled(options.signal); return result; });
     case 'landlock':
       // Landlock not yet implemented — fall through to unsandboxed
       return Promise.resolve({
@@ -403,4 +422,5 @@ function executeWithSeatbelt(
 export function resetDetectionCache(): void {
   _seatbeltAvailable = null;
   _landlockAvailable = null;
+  resetWindowsDetectionCache();
 }

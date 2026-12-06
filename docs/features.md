@@ -33,10 +33,12 @@ process exits with code 130. Library callers can pass `signal` to
 `runHeadless(options)`, `chat(..., options)`, and `executeTool(..., options)`.
 
 Shell and code cancellation sends SIGTERM to the process group on POSIX, with
-SIGKILL escalation after 250 ms. On Windows it terminates the immediate child;
-full descendant termination is not guaranteed. Docker execution names its
-container and waits for a bounded removal attempt when cancelled or timed out.
-Stopping a container still requires a responsive Docker daemon.
+SIGKILL escalation after 250 ms. On Windows, cancellation escalates with
+`taskkill /T /F` for process-tree teardown, and commands run under the native
+Windows Job Object backend have kernel-enforced kill-on-close containment.
+Docker execution names its container and waits for a bounded removal attempt
+when cancelled or timed out. Stopping a container still requires a responsive
+Docker daemon.
 
 Cancellation does not roll back completed writes or commands. An already sent
 remote tool, editor filesystem request, plugin operation, or lifecycle hook may
@@ -73,10 +75,14 @@ orchestration authority.
 Shell and code execution can run inside a sandbox. Set the mode with
 `/config set sandboxMode <auto|native|docker|off>`:
 
-- `auto` (default) — code execution prefers Docker, then macOS Seatbelt.
-  Shell execution uses Seatbelt when available. Each falls back to unsandboxed
-  execution when its supported backends are unavailable.
-- `native` — require the native OS sandbox; fail closed if it is unavailable.
+- `auto` (default) — code execution prefers Docker, then the native OS sandbox
+  (macOS Seatbelt or Windows Job Object containment). Shell execution uses the
+  native OS sandbox when available. Each falls back to unsandboxed execution
+  when its supported backends are unavailable.
+- `native` — require the native OS sandbox (macOS Seatbelt or Windows Job
+  Object process-tree containment with a sanitized environment); fail closed if
+  unavailable. Use `docker` on Windows when full filesystem and network
+  isolation is required.
 - `docker` — require Docker for both shell and code execution; failure to start
   the sandbox never falls through to host execution. The project mount is read-only.
 - `off` — no sandboxing.

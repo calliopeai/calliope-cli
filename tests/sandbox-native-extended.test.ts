@@ -199,8 +199,20 @@ describe('resetDetectionCache', () => {
 // ===========================================================================
 
 describe('getAvailableBackend', () => {
-  it('should return "none" on non-darwin, non-linux platform', () => {
+  it('should return "windows-job" on win32 when powershell.exe is available', () => {
     mockPlatform = 'win32';
+    mockExecFileSync = () => Buffer.from('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\n');
+    expect(getAvailableBackend()).toBe('windows-job');
+  });
+
+  it('should return "none" on win32 when powershell.exe is not found', () => {
+    mockPlatform = 'win32';
+    mockExecFileSync = () => { throw new Error('not found'); };
+    expect(getAvailableBackend()).toBe('none');
+  });
+
+  it('should return "none" on unsupported platform (freebsd)', () => {
+    mockPlatform = 'freebsd';
     expect(getAvailableBackend()).toBe('none');
   });
 
@@ -279,10 +291,24 @@ describe('getSandboxStatus - backend descriptions', () => {
     expect(status.description).toContain('freebsd');
   });
 
-  it('should return correct platform field', () => {
+  it('should return windows-job description on win32 when powershell.exe is available', () => {
     mockPlatform = 'win32';
+    mockExecFileSync = () => Buffer.from('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\r\n');
     const status = getSandboxStatus();
     expect(status.platform).toBe('win32');
+    expect(status.backend).toBe('windows-job');
+    expect(status.available).toBe(true);
+    expect(status.description).toContain('Windows Job Object');
+  });
+
+  it('should return win32-specific "none" description when powershell.exe is not found', () => {
+    mockPlatform = 'win32';
+    mockExecFileSync = () => { throw new Error('not found'); };
+    const status = getSandboxStatus();
+    expect(status.platform).toBe('win32');
+    expect(status.backend).toBe('none');
+    expect(status.available).toBe(false);
+    expect(status.description).toContain('powershell.exe not found');
   });
 });
 
@@ -291,8 +317,9 @@ describe('getSandboxStatus - backend descriptions', () => {
 // ===========================================================================
 
 describe('executeInNativeSandbox - no backend available', () => {
-  it('should return error result when no backend is available', async () => {
+  it('should return error result on win32 when powershell.exe is unavailable', async () => {
     mockPlatform = 'win32';
+    mockExecFileSync = () => { throw new Error('not found'); };
     const result = await executeInNativeSandbox('echo test', '/tmp');
     expect(result.exitCode).toBe(1);
     expect(result.sandboxed).toBe(false);
