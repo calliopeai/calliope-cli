@@ -23,6 +23,10 @@ import {
 
 export interface ReplayOptions {
   json?: boolean;
+  /** Export the replayed run log to an OTLP `/v1/traces` endpoint (true = use OTEL_EXPORTER_OTLP_ENDPOINT / config). */
+  exportOtlp?: string | boolean;
+  /** Include prompt/completion/tool content when exporting OTLP traces (default: false). */
+  captureContent?: boolean;
   /** Injectable writers (tests); default to process streams. */
   stdout?: (s: string) => void;
   stderr?: (s: string) => void;
@@ -198,6 +202,85 @@ export function runReplay(pathOrSessionId: string | undefined, options: ReplayOp
     ? renderReplayJson(lines, verification)
     : renderReplay(lines, verification);
   write(rendered + '\n');
+
+  return verification.ok ? 0 : 4;
+}
+
+/**
+ * Async replay entry supporting `--export-otlp [endpoint]` to retroactively
+ * push any local audit run log into an OpenTelemetry Collector / Tempo backend.
+ */
+export async function runReplayAsync(
+  pathOrSessionId: string | undefined,
+  options: ReplayOptions = {},
+): Promise<number> {
+  if (!options.exportOtlp) {
+    return runReplay(pathOrSessionId, options);
+  }
+
+  const write = options.stdout ?? ((s: string) => process.stdout.write(s));
+  const writeErr = options.stderr ?? ((s: string) => process.stderr.write(s));
+
+  if (!pathOrSessionId) {
+    writeErr('replay: missing <path|sessionId>\nUsage: calliope replay <path|sessionId> [--json] [--export-otlp [url]]\n');
+    return 1;
+  }
+
+  const filePath = resolveReplayTarget(pathOrSessionId);
+  if (!filePath) {
+    writeErr(`replay: run log not found: ${pathOrSessionId}\n`);
+    return 1;
+  }
+
+  let lines: RunLogLine[];
+  try {
+    lines = readRunLog(filePath);
+  } catch (err) {
+    writeErr(`replay: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+
+  const verification = verifyChain(lines);
+  const { resolveTelemetryConfig, runLogLinesToOtlpTraces, exportOtlpJson } = await import('./telemetry/index.js');
+  const resolved = resolveTelemetryConfig(process.env);
+  const endpointRaw = typeof options.exportOtlp === 'string' && options.exportOtlp.trim()
+    ? options.exportOtlp.trim()
+    : resolved.tracesEndpoint;
+
+  if (!endpointRaw) {
+    writeErr('replay: --export-otlp requires an endpoint URL or OTEL_EXPORTER_OTLP_ENDPOINT\n');
+    return 1;
+  }
+
+  const endpoint = endpointRaw.replace(/\/+$/, '').endsWith('/v1/traces')
+    ? endpointRaw.replace(/\/+$/, '')
+    : `${endpointRaw.replace(/\/+$/, '')}/v1/traces`;
+
+  const { traceId, spanCount, payload } = runLogLinesToOtlpTraces(lines, {
+    serviceName: resolved.serviceName,
+    serviceVersion: resolved.serviceVersion,
+    resourceAttributes: resolved.resourceAttributes,
+    captureContent: options.captureContent ?? resolved.captureContent,
+  });
+
+  const result = await exportOtlpJson(endpoint, payload, resolved.headers);
+  if (!result.ok) {
+    writeErr(`replay: OTLP export to ${endpoint} failed: ${result.error ?? 'unknown error'}\n`);
+    return 1;
+  }
+
+  if (options.json) {
+    write(JSON.stringify({
+      exported: true,
+      endpoint,
+      traceId,
+      spanCount,
+      verification,
+    }) + '\n');
+  } else {
+    write(`Exported ${spanCount} OTLP span${spanCount === 1 ? '' : 's'} (traceId=${traceId}) to ${endpoint}\n`);
+    write(verification.ok ? 'Hash chain: OK\n' : `Hash chain: BROKEN at line ${verification.brokenAtLine} (${verification.reason})\n`);
+  }
 
   return verification.ok ? 0 : 4;
 }
