@@ -1,6 +1,6 @@
 {
   "name": "@calliopelabs/cli",
-  "version": "3.14.2",
+  "version": "3.15.0",
   "description": "The private-AI agent CLI - one terminal agent for any model backend, including the ones you run yourself",
   "keywords": [
     "ai",
@@ -59,7 +59,9 @@
     "docs/releases/3.13.1.md",
     "docs/releases/3.14.0.md",
     "docs/releases/3.14.1.md",
-    "docs/releases/3.14.2.md"
+    "docs/releases/3.14.2.md",
+    "docs/releases/3.15.0.md",
+    "docs/observability.md"
   ],
   "scripts": {
     "build": "tsc && node scripts/build-metadata.mjs && chmod +x dist/bin.js",

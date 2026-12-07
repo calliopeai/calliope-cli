@@ -7,6 +7,15 @@
 - Paint the interface with the Calliope AI Workbench brand from the design system's terminal token mapping instead of hand-picked ANSI colours, at the terminal's colour depth (truecolor, 256 or 16). `NO_COLOR` and a piped stdout now turn colour off, `FORCE_COLOR` overrides the detection, and `CALLIOPE_THEME=dark|light|no-color` overrides the stored theme for a run.
 - Headless runs no longer end as successful when a turn is cut off by the output limit or the model replies with nothing. They discard truncated tool calls, ask the model to continue (up to 3 times in a row, reported as `status` events with `continuing: true`), and exit 4 with an `error` if it still fails. Iteration, cost and time limits still apply (#470).
 
+## 3.15.0: default auto mode, auto-safe tier, TUI/UX polish, OTel/Prometheus observability, and Windows containment
+
+- Default interactive sessions to prompt-free `auto` mode with uncapped agent loops (`maxIterations: 0`, `circuitBreakersEnabled: false`) and `--confirm` / `--no-auto` opt-outs; harden shell risk classification across quote-aware compound commands and fix `/dev/null` false positives (#569, #570).
+- Add the opt-in `auto-safe` critical-only confirmation tier (`--auto-safe`, `--confirm-critical`, `--allow-critical`, `/mode auto-safe`, `/auto safe`, `/permissions critical`, 5-mode `Shift+Tab` cycling, and `git filter-branch`/`git filter-repo` critical classification) plus `CALLIOPE_PERMISSION_MODE` and persistent `permissionMode` config (#571, #572, #573, #577).
+- Add ergonomic REPL subagent fan-out shorthand (`/agents fanout` and `/orchestrate fanout --workers 1..8`) wired to the live subagent HUD (#575, #578).
+- Add native Windows Job Object process containment (`windows-job`, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, active-process limit, sanitized environment, isolated temp dir) and `taskkill /T /F` process-tree cancellation (#576, #579).
+- Add zero-dependency OpenTelemetry (OTLP/HTTP) GenAI agent tracing, Prometheus metrics (OTLP push, local `/metrics` scrape server via `--metrics-port`, Pushgateway), W3C `TRACEPARENT` propagation, Astrolift `collector-resource-v1` compatibility, and `calliope replay --export-otlp` — all opt-in and off by default (#581, #583).
+- Polish TUI information architecture and ergonomics: task-oriented `/help [topic]` drill-downs, fuzzy typo recovery, live `/` command palette with inline descriptions, live `/provider` and `/model` autocomplete + `Tab` completion (including Fireworks tail-segment matching), plain typographic tool/TUI output with zero color emojis, and fix stale `lastRoute` hijacking `/model` after switching providers (#580, #582, #584, #585, #586).
+
 ## 3.14.2: recoverable headless pauses
 
 - Let SDK hosts wait for an acknowledged checkpoint without active effects before pausing an original turn (#521).
