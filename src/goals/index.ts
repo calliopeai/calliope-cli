@@ -12,6 +12,7 @@ export * from './supervised-cli.js';
 export * from './repair.js';
 export * from './accounting.js';
 export * from './metrics.js';
+export * from './tier-approval.js';
 
 export {validateGoalRouting,loadGoalRouting} from './routing.js';
 export type {GoalRouting} from './routing.js';

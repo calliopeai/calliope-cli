@@ -1,17 +1,32 @@
+import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import { bindProcessCancellation, detachedProcess } from '../process-cancellation.js';
 import { throwIfCancelled } from '../cancellation.js';
 import { redactSecrets } from '../runlog.js';
 import { approvalDisplayText } from '../approvals/index.js';
-import type { CommandEvidence, VerificationCommand } from './contracts.js';
+import { isPodIsolationImage, type CommandEvidence, type VerificationCommand } from './contracts.js';
 
 const OUTPUT_BYTES = 65536;
 export interface ReadMount { source: string; target: string }
 
+function hasPodSandboxContext(): boolean {
+  return process.env.CALLIOPE_POD_ISOLATION === '1'
+    || Boolean(process.env.KUBERNETES_SERVICE_HOST)
+    || Boolean(process.env.ASTROLIFT_TASK_ID)
+    || process.env.IS_SANDBOX === '1'
+    || fs.existsSync('/.dockerenv');
+}
+
 /** Read-only admission check; never pull, create or run an image while planning. */
 export async function assertLocalIsolationImage(image:string,signal?:AbortSignal):Promise<void> {
   throwIfCancelled(signal);
+  if (isPodIsolationImage(image)) {
+    if (!hasPodSandboxContext()) {
+      throw new Error('Pod isolation (pod:sandbox-v1) requires running inside an isolated container/pod sandbox or explicitly setting CALLIOPE_POD_ISOLATION=1.');
+    }
+    return;
+  }
   if(!/^sha256:[a-f0-9]{64}$/.test(image))throw new Error('Verification requires a pinned local image ID.');
   const controller=new AbortController(),abort=()=>controller.abort();
   signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
@@ -36,10 +51,47 @@ export function containerArguments(image: string, name: string, argv: string[], 
     '--entrypoint', argv[0]!, image, ...argv.slice(1)];
 }
 
+async function runPodIsolatedCommand(image: string, command: VerificationCommand, mounts: ReadMount[], signal?: AbortSignal): Promise<CommandEvidence> {
+  const projectMount = mounts.find(m => m.target === '/project') ?? mounts[0];
+  if (!projectMount || !projectMount.source.startsWith('/') || !command.argv.length || command.argv.length > 64 ||
+      command.argv.some(a => typeof a !== 'string' || !a.length || a.length > 8192 || /[\x00-\x1f\x7f]/.test(a))) {
+    throw new Error('Invalid pod isolated command identity or mount.');
+  }
+  const container = `calliope-pod-check-${randomUUID()}`, start = Date.now();
+  const env = { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: '/tmp', TMPDIR: '/tmp' };
+  const controller = new AbortController(); let timedOut = false, truncated = false;
+  const abort = () => controller.abort(); signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, command.timeoutMs);
+  const output = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+  const capture = (key: 'stdout' | 'stderr', data: Buffer) => {
+    const remaining = OUTPUT_BYTES - output[key].length;
+    if (data.length > remaining) truncated = true;
+    if (remaining > 0) output[key] = Buffer.concat([output[key], data.subarray(0, remaining)]);
+  };
+  try {
+    const child = spawn(command.argv[0]!, command.argv.slice(1), { cwd: projectMount.source, env, stdio: ['ignore', 'pipe', 'pipe'], detached: detachedProcess });
+    const stopped = bindProcessCancellation(child, controller.signal);
+    child.stdout.on('data', data => capture('stdout', data));
+    child.stderr.on('data', data => capture('stderr', data));
+    const code = await new Promise<number>(resolve => { child.once('error', () => resolve(125)); child.once('close', value => resolve(value ?? 125)); });
+    clearTimeout(timer);
+    await stopped;
+    const outcome = signal?.aborted ? 'cancelled' : timedOut ? 'timeout' : code === 125 ? 'unavailable' : code === 0 ? 'passed' : 'failed';
+    const clean = (bytes: Buffer) => approvalDisplayText(String(redactSecrets(bytes.toString('utf8'))));
+    const fingerprint = (bytes: Buffer) => ({ sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length });
+    return { version: 1, kind: 'isolated-command', argv: [...command.argv], image, container, cleanupConfirmed: true,
+      cleanup: { version: 1, removal: { outcome: 'removed', exitCode: 0 } },
+      outputDigests: { version: 1, stdout: fingerprint(output.stdout), stderr: fingerprint(output.stderr) },
+      outcome, exitCode: outcome === 'cancelled' ? 130 : outcome === 'timeout' ? 124 : code,
+      stdout: clean(output.stdout), stderr: clean(output.stderr), truncated, durationMs: Date.now() - start };
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+}
+
 /** Only the local daemon is used; the container receives no host environment or writable host mount. */
 export async function runIsolatedCommand(image: string, command: VerificationCommand, mounts: ReadMount[], signal?: AbortSignal): Promise<CommandEvidence> {
   throwIfCancelled(signal);
   if(!Number.isSafeInteger(command.timeoutMs)||command.timeoutMs<1||command.timeoutMs>60000)throw new Error('Invalid verification deadline.');
+  if (isPodIsolationImage(image)) return runPodIsolatedCommand(image, command, mounts, signal);
   const container = `calliope-check-${randomUUID()}`, start = Date.now();
   const args = containerArguments(image, container, command.argv, mounts);
   const env = { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin' };

@@ -67,7 +67,7 @@ function renderOverview(fleetEnabled: boolean): string {
     '  /compact [status] · /export · /import · /replay  Context & transcripts',
     '',
     'Agents & Orchestration',
-    '  /agents fanout [--workers N] <goal>  Fan out N parallel subagents (1..8)',
+    '  /agents fanout [--workers N] <goal>  Fan out N parallel subagents (1..32)',
     '  /orchestrate <goal>                  Plan, review, and run within a budget',
     '  /panel <m1, m2> -- <goal>            Multi-model panel with live discovery',
     '  /agents [tree|hud|stop|retry]        Inspect or control active agents & HUD',
@@ -128,7 +128,7 @@ const TOPIC_SECTIONS: Record<Exclude<HelpTopic, 'all'>, string> = {
 
   agents: [
     'Agents, Multi-Model Panels & Orchestration',
-    '  /agents fanout [--workers 1..8] <goal>   Quick parallel subagent fan-out + HUD',
+    '  /agents fanout [--workers 1..32] <goal>  Quick parallel subagent fan-out + HUD',
     '  /orchestrate fanout [--workers N] <goal> Alias for fan-out over orchestrate',
     '  /panel discover [query]                  Search live models across providers',
     '  /panel <m1, m2> -- <goal>                Stage a multi-model advisory panel',
