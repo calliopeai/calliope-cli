@@ -8,7 +8,7 @@ import {validateSupervisionPolicy} from '../supervision/contracts.js';
 import {validateSmartPolicy} from '../routing/smart.js';
 
 export const MAX_PLAN_BYTES = 2 * 1024 * 1024;
-export const MAX_AGENTS = 256, MAX_TASKS = 1024, MAX_DEPTH = 8;
+export const MAX_AGENTS = 256, MAX_TASKS = 1024, MAX_DEPTH = 8, MAX_CONCURRENT = 64;
 export function fail(message: string): never { throw new OrchestrationError('invalid', message); }
 export const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 export const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
@@ -73,7 +73,7 @@ export function analyzePlan(value: unknown): PlanAnalysis {
   shape(v.workspace, ['id','root','allowedTools','allowedPaths',...((v.version===3||v.version===4)?['isolation']:[])]); id(v.workspace.id); if (v.workspace.root !== '.') fail('Workspace root must be the current project (.).'); tools(v.workspace.allowedTools); paths(v.workspace.allowedPaths);
   if((v.version===3||v.version===4))validateIsolation(v.workspace.isolation);
   shape(v.limits, ['maxAgents','maxTasks','maxDepth','maxConcurrent','tokenBudget','costBudgetUsd','timeBudgetMs']);
-  integer(v.limits.maxAgents, 1, MAX_AGENTS); integer(v.limits.maxTasks, 1, MAX_TASKS); integer(v.limits.maxDepth, 0, MAX_DEPTH); integer(v.limits.maxConcurrent, 1, 16);
+  integer(v.limits.maxAgents, 1, MAX_AGENTS); integer(v.limits.maxTasks, 1, MAX_TASKS); integer(v.limits.maxDepth, 0, MAX_DEPTH); integer(v.limits.maxConcurrent, 1, MAX_CONCURRENT);
   integer(v.limits.tokenBudget, 1, 100000000); cost(v.limits.costBudgetUsd); integer(v.limits.timeBudgetMs, 1, 86400000);
   array(v.agents, v.limits.maxAgents, 1); array(v.tasks, v.limits.maxTasks, 1);
   const agents = new Map<string, AgentContract>();

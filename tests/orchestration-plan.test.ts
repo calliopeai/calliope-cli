@@ -30,7 +30,7 @@ it.each([
   ['artifact without dependency', (p: any) => { p.tasks[2].dependencies = []; }], ['duplicate artifact', (p: any) => { p.tasks[1].outputs[0].id = 'report-a'; }],
   ['undeclared artifact', (p: any) => { p.tasks[2].inputs[0].value = 'missing'; }], ['output beyond authority', (p: any) => { p.tasks[0].outputs[0].path = 'b/report.txt'; }],
   ['path traversal', (p: any) => { p.agents[1].allowedPaths[0].path = '../outside'; }], ['glob', (p: any) => { p.agents[1].allowedPaths[0].path = 'a/**'; }],
-  ['empty evidence specification', (p: any) => { p.tasks[0].outputs = []; }], ['excessive concurrency', (p: any) => { p.limits.maxConcurrent = 17; }],
+  ['empty evidence specification', (p: any) => { p.tasks[0].outputs = []; }], ['excessive concurrency', (p: any) => { p.limits.maxConcurrent = 65; }],
 ] as const)('rejects %s before preparing a run', (_label, mutate) => { const plan = toyPlan(); mutate(plan); expect(() => analyzePlan(plan)).toThrow(); });
 it('identifies write/read conflicts and does not claim dependency stages are safe parallel batches', () => {
   const plan = toyPlan(); plan.agents[2]!.allowedPaths = [{ path: 'a', access: 'write' }]; plan.tasks[1]!.outputs[0]!.path = 'a/second.txt';

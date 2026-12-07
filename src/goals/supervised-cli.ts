@@ -1,8 +1,9 @@
 import {OrchestrationError} from '../orchestration/index.js';
+import {POD_ISOLATION_IMAGE,isPodIsolationImage} from '../isolation/contracts.js';
 import {validateGoalSupervision} from './supervised.js';
 import type {GoalSupervision} from './types.js';
 
-export const supervisionFlags=['isolation-image','principle','supervision-rounds','supervision-stall-rounds','supervision-output-tokens','controller-provider','controller-model','supervision-reviewer-provider','supervision-reviewer-model','controller-effort','supervision-reviewer-effort'] as const;
+export const supervisionFlags=['isolation-image','isolation-backend','principle','supervision-rounds','supervision-stall-rounds','supervision-output-tokens','controller-provider','controller-model','supervision-reviewer-provider','supervision-reviewer-model','controller-effort','supervision-reviewer-effort'] as const;
 
 /** Capture independent execution roles before the read-only planner runs. */
 export function goalSupervisionFlags(values:Record<string,unknown>,defaults?:GoalSupervision):GoalSupervision|undefined {
@@ -12,8 +13,14 @@ export function goalSupervisionFlags(values:Record<string,unknown>,defaults?:Goa
     return defaults===undefined?undefined:validateGoalSupervision(defaults);
   }
   const value:Record<string,unknown>={version:1,maxRounds:4,maxStalledRounds:2,maxOutputTokens:1024,principle:'robustness',allowedActions:['retry','replan','decompose'],...defaults};
+  const backend=values['isolation-backend']===undefined?'docker':String(values['isolation-backend']);
+  if(backend!=='docker'&&backend!=='pod')invalid('--isolation-backend must be docker or pod.');
   if(values['isolation-image']!==undefined)value.image=values['isolation-image'];
-  if(!value.image)invalid('--supervise requires --isolation-image sha256:<local Linux image ID>.');
+  if(backend==='pod'){
+    if(values['isolation-image']!==undefined&&!isPodIsolationImage(String(values['isolation-image'])))invalid('--isolation-backend pod cannot be combined with a Docker --isolation-image.');
+    value.image=POD_ISOLATION_IMAGE;
+  }
+  if(!value.image)invalid('--supervise requires --isolation-image sha256:<local Linux image ID> or --isolation-backend pod.');
   if(values.principle!==undefined)value.principle=values.principle;
   for(const [flag,key]of [['supervision-rounds','maxRounds'],['supervision-stall-rounds','maxStalledRounds'],['supervision-output-tokens','maxOutputTokens']] as const){
     if(values[flag]===undefined)continue;

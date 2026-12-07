@@ -1,6 +1,9 @@
 import type { ProjectPlan, ProjectTask } from '../orchestration/types.js';
 import { array, fail, integer, shape, text, id } from '../orchestration/validation.js';
 
+export const POD_ISOLATION_IMAGE = 'pod:sandbox-v1';
+export function isPodIsolationImage(image: string): boolean { return image === POD_ISOLATION_IMAGE; }
+
 export interface WorktreeIsolation { version: 1; image: string }
 export interface VerificationCommand { artifactId: string; argv: string[]; timeoutMs: number }
 export interface TaskIsolation { mode?: 'read-only-v1'; patchArtifactId: string; commands: VerificationCommand[] }
@@ -16,8 +19,9 @@ export interface CommandEvidence {
 }
 export function validateIsolation(value: unknown): asserts value is WorktreeIsolation {
   shape(value, ['version', 'image']);
-  if (value.version !== 1 || typeof value.image !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value.image))
-    fail('Isolated workers require version 1 and a pinned local Docker image ID (sha256:...).');
+  if (value.version !== 1 || typeof value.image !== 'string' ||
+      (!/^sha256:[a-f0-9]{64}$/.test(value.image) && !isPodIsolationImage(value.image)))
+    fail('Isolated workers require version 1 and a pinned local Docker image ID (sha256:...) or pod:sandbox-v1.');
 }
 export function validateTaskIsolation(value: unknown, task: ProjectTask, plan: ProjectPlan): asserts value is TaskIsolation {
   shape(value, ['patchArtifactId', 'commands'], ['mode']);
