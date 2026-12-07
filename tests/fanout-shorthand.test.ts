@@ -58,10 +58,16 @@ describe('expandFanoutArgs (#575)', () => {
   it('rejects invalid --workers values and missing goals', () => {
     expect(() => expandFanoutArgs(['fanout'])).toThrow(/Usage: orchestrate fanout/);
     expect(() => expandFanoutArgs(['fanout', '--workers', '3'])).toThrow(/Usage: orchestrate fanout/);
-    expect(() => expandFanoutArgs(['fanout', '--workers', '0', 'Goal'])).toThrow(/between 1 and 8/);
-    expect(() => expandFanoutArgs(['fanout', '--workers', '9', 'Goal'])).toThrow(/between 1 and 8/);
-    expect(() => expandFanoutArgs(['fanout', '--workers', 'abc', 'Goal'])).toThrow(/between 1 and 8/);
-    expect(() => expandFanoutArgs(['fanout', '--workers'])).toThrow(/between 1 and 8/);
+    expect(() => expandFanoutArgs(['fanout', '--workers', '0', 'Goal'])).toThrow(/between 1 and 32/);
+    expect(() => expandFanoutArgs(['fanout', '--workers', '33', 'Goal'])).toThrow(/between 1 and 32/);
+    expect(() => expandFanoutArgs(['fanout', '--workers', 'abc', 'Goal'])).toThrow(/between 1 and 32/);
+    expect(() => expandFanoutArgs(['fanout', '--workers'])).toThrow(/between 1 and 32/);
+    expect(expandFanoutArgs(['fanout', '--workers', '24', 'Large audit'])).toEqual([
+      '--max-concurrent', '24',
+      '--max-agents', '25',
+      '--max-tasks', '72',
+      'Large audit',
+    ]);
   });
 });
 

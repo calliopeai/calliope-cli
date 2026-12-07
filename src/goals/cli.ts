@@ -12,9 +12,12 @@ import type {GoalLimits,GoalTeam} from './types.js';
 import {validateGoalTeam} from './team.js';
 import {loadGoalRouting} from './routing.js';
 import {goalSupervisionFlags,supervisionFlags} from './supervised-cli.js';
+import {isPodIsolationImage} from '../isolation/contracts.js';
+import {AUTO_APPROVE_TIERS,evaluateTierAutoApproval,type AutoApproveTier} from './tier-approval.js';
 
-export const GOAL_USAGE='calliope orchestrate <goal> [--brain] [--tokens N] [--cost USD] [--time-ms N] [--provider NAME] [--model ID] [--worker-provider NAME --worker-model ID] [--reviewer-provider NAME --reviewer-model ID] [--attempts 1..4] [--planning-repairs 0..2] [--routing smart --routing-policy project.json] [--supervise --isolation-image sha256:ID --principle speed|robustness|stability|security|performance|cost] [--controller-provider NAME --controller-model ID] [--supervision-reviewer-provider NAME --supervision-reviewer-model ID] [--supervision-rounds N --supervision-stall-rounds N --supervision-output-tokens N] [--controller-effort LEVEL --supervision-reviewer-effort LEVEL] [--json] | orchestrate fanout [--workers 1..8] [--write-path P] <goal> | orchestrate status|proposal|replay|metrics|resume|cancel <goal-id> | orchestrate approve <goal-id> <proposal-hash> [--allow-mutations] | orchestrate revise <goal-id> <plan.json> | orchestrate list';
-export const FANOUT_USAGE='Usage: orchestrate fanout [--workers 1..8] [--write-path <path>] [--read-path <path>] <goal>';
+export const MAX_FANOUT_WORKERS=32;
+export const GOAL_USAGE='calliope orchestrate <goal> [--brain] [--tokens N] [--cost USD] [--time-ms N] [--provider NAME] [--model ID] [--worker-provider NAME --worker-model ID] [--reviewer-provider NAME --reviewer-model ID] [--attempts 1..4] [--planning-repairs 0..2] [--routing smart --routing-policy project.json] [--auto-approve-tier routine|standard [--allow-mutations]] [--supervise (--isolation-image sha256:ID | --isolation-backend pod) --principle speed|robustness|stability|security|performance|cost] [--controller-provider NAME --controller-model ID] [--supervision-reviewer-provider NAME --supervision-reviewer-model ID] [--supervision-rounds N --supervision-stall-rounds N --supervision-output-tokens N] [--controller-effort LEVEL --supervision-reviewer-effort LEVEL] [--json] | orchestrate fanout [--workers 1..32] [--write-path P] <goal> | orchestrate status|proposal|replay|metrics|resume|cancel <goal-id> | orchestrate approve <goal-id> <proposal-hash> [--allow-mutations] | orchestrate revise <goal-id> <plan.json> | orchestrate list';
+export const FANOUT_USAGE=`Usage: orchestrate fanout [--workers 1..${MAX_FANOUT_WORKERS}] [--write-path <path>] [--read-path <path>] <goal>`;
 export type GoalCommandOptions=GoalOptions&{cwd?:string;write?:(text:string)=>void};
 
 /**
@@ -40,10 +43,11 @@ export function expandFanoutArgs(rawArgs: readonly string[]): string[] {
     }
     if (!afterDelimiter && (arg === '--workers' || arg.startsWith('--workers='))) {
       const value = arg === '--workers' ? rest[++i] : arg.slice('--workers='.length);
-      if (value === undefined || !/^[1-8]$/.test(value)) {
-        throw new OrchestrationError('invalid', `--workers must be an integer between 1 and 8. ${FANOUT_USAGE}`);
+      const parsedWorkers = value !== undefined && /^\d+$/.test(value) ? Number(value) : NaN;
+      if (!Number.isSafeInteger(parsedWorkers) || parsedWorkers < 1 || parsedWorkers > MAX_FANOUT_WORKERS) {
+        throw new OrchestrationError('invalid', `--workers must be an integer between 1 and ${MAX_FANOUT_WORKERS}. ${FANOUT_USAGE}`);
       }
-      workers = Number(value);
+      workers = parsedWorkers;
       continue;
     }
     if (!afterDelimiter) {
@@ -68,7 +72,7 @@ export function expandFanoutArgs(rawArgs: readonly string[]): string[] {
   return [...injected, ...passthrough];
 }
 const numeric={tokens:'tokenBudget',cost:'costBudgetNanos','time-ms':'timeBudgetMs','planning-tokens':'planningTokens','planning-cost':'planningCostNanos','planning-time-ms':'planningTimeMs','max-output-tokens':'maxOutputTokens','max-agents':'maxAgents','max-tasks':'maxTasks','max-depth':'maxDepth','max-concurrent':'maxConcurrent'} as const;
-const stringFlags=Object.fromEntries([...Object.keys(numeric),...supervisionFlags,'provider','model','planner-provider','planner-model','worker-provider','worker-model','reviewer-provider','reviewer-model','attempts','planning-repairs','routing','routing-policy'].map(key=>[key,{type:'string' as const}]));
+const stringFlags=Object.fromEntries([...Object.keys(numeric),...supervisionFlags,'provider','model','planner-provider','planner-model','worker-provider','worker-model','reviewer-provider','reviewer-model','attempts','planning-repairs','routing','routing-policy','auto-approve-tier'].map(key=>[key,{type:'string' as const}]));
 const actions=['plan','list','status','proposal','replay','metrics','resume','cancel','approve','revise'];
 export function formatGoal(value:GoalResult,action='status'):string {
   const {goal,status,execution}=value,m=goal.manifest,lines=[`Goal ${m.id} · ${status}`,m.goal,`Total limit: ${m.limits.tokenBudget} tokens · $${m.limits.costBudgetNanos/1e9} · deadline ${new Date(m.deadline).toISOString()}`,`Planning: ${goal.state.planningSpend?.tokens??'unknown'} tokens charged · execution ${goal.state.execution?.runId??'not allocated'}`];
@@ -77,7 +81,7 @@ export function formatGoal(value:GoalResult,action='status'):string {
   if(m.routing)lines.push('Routing: Smart · reviewed role pools; explicit pins preserved.',JSON.stringify(m.routing));
   if(m.planningRepair)lines.push(`Planning repair: at most ${m.planningRepair.maxRetries} retries per stage within the original shared planning allowance and deadline.`);
   if(m.team||m.supervision)lines.push(`${m.supervision?'Planner':'Planner/controller'}: ${m.preference.provider}:${m.preference.model??'auto'} · workers: ${m.team?.workers?m.team?.workers.provider+':'+(m.team?.workers.model??'auto'):'inherit'} · reviewer: ${m.team?.reviewer?m.team?.reviewer.provider+':'+(m.team?.reviewer.model??'auto'):'none'} · maximum task attempts: ${m.team?.maxAttempts??'per plan'}`);
-  if(m.supervision){const s=m.supervision,controller=s.controller??m.preference;lines.push(`Supervision: ${s.principle} · controller ${controller.provider}:${controller.model??'auto'} · execution reviewer ${s.reviewer?s.reviewer.provider+':'+(s.reviewer.model??'auto'):'none'} · rounds ${s.maxRounds} · stalled rounds ${s.maxStalledRounds} · output limit ${s.maxOutputTokens}`,`Verification image: ${s.image} · local Docker · network disabled · read-only mounts`);}
+  if(m.supervision){const s=m.supervision,controller=s.controller??m.preference;lines.push(`Supervision: ${s.principle} · controller ${controller.provider}:${controller.model??'auto'} · execution reviewer ${s.reviewer?s.reviewer.provider+':'+(s.reviewer.model??'auto'):'none'} · rounds ${s.maxRounds} · stalled rounds ${s.maxStalledRounds} · output limit ${s.maxOutputTokens}`,isPodIsolationImage(s.image)?`Verification backend: ${s.image} · container pod sandbox · isolated worktree`:`Verification image: ${s.image} · local Docker · network disabled · read-only mounts`);}
   if(goal.proposal){lines.push(`Proposal SHA-256 ${goal.proposal.hash}`,`${goal.proposal.plan.agents.length} agents · ${goal.proposal.plan.tasks.length} tasks · inferred ${goal.proposal.inferred} · knowledge proposed`);
     if(status==='review_required'||action==='proposal')lines.push('Review the full proposed plan, including its acceptance checks:',JSON.stringify(goal.proposal.plan,null,2),`Approve: calliope orchestrate approve ${m.id} ${goal.proposal.hash}`);
   }
@@ -101,8 +105,13 @@ export async function runGoalCommand(args:string[],options:GoalCommandOptions={}
     if(args.length>128||args.some(arg=>arg.length>8192||/[\x00-\x1f\x7f]/.test(arg)))throw new OrchestrationError('invalid',GOAL_USAGE);
     const {positionals:p,values:v}=parsed,first=parsed.tokens?.find(token=>token.kind==='positional'),explicit=actions.includes(p[0]??'')&&(delimiter<0||first!==undefined&&first.index<delimiter);action=explicit?p.shift()!:'plan';
     if(action==='plan'?!p.length:action==='list'?p.length!==0:p.length!==(action==='approve'||action==='revise'?2:1))throw new OrchestrationError('invalid',GOAL_USAGE);
-    const execution=action==='approve'||action==='resume',configuration=Object.keys(v).some(key=>![...(execution?['allow-mutations','max-output-tokens']:[]),'json'].includes(key));
-    if(action!=='plan'&&configuration||v['allow-mutations']&&!execution)throw new OrchestrationError('invalid',GOAL_USAGE);
+    const execution=action==='approve'||action==='resume',autoApproveTierRaw=v['auto-approve-tier'],configuration=Object.keys(v).some(key=>![...(execution?['allow-mutations','max-output-tokens']:[]),'json'].includes(key));
+    if(action!=='plan'&&configuration||v['allow-mutations']&&!execution&&autoApproveTierRaw===undefined)throw new OrchestrationError('invalid',GOAL_USAGE);
+    let autoApproveTier:AutoApproveTier|undefined;
+    if(autoApproveTierRaw!==undefined){
+      if(!AUTO_APPROVE_TIERS.includes(String(autoApproveTierRaw) as AutoApproveTier))throw new OrchestrationError('invalid',`--auto-approve-tier must be one of ${AUTO_APPROVE_TIERS.join(', ')}.`);
+      autoApproveTier=String(autoApproveTierRaw) as AutoApproveTier;
+    }
     for(const part of ['provider','model'])if(v['planner-'+part]!==undefined){if(v[part]!==undefined)throw new OrchestrationError('invalid','Use either --planner-'+part+' or --'+part+'.');v[part]=v['planner-'+part];}
     const team:GoalTeam={version:1,...options.team};
     for(const [flag,key]of [['worker','workers'],['reviewer','reviewer']] as const){
@@ -127,7 +136,19 @@ export async function runGoalCommand(args:string[],options:GoalCommandOptions={}
     if(action==='list'){const listed=goals.list(cwd);emit('orchestration.goal.list',listed,listed.goals.map(g=>`${g.manifest.id} · ${g.state.status}`).join('\n')||`No project goals. ${listed.unavailable} unavailable records.`);return 0;}
     if(action==='plan'){
       const planned=await startGoal(cwd,p.join(' '),opts);report(planned);
-      if(options.source==='repl'&&planned.status==='review_required'&&options.approve&&!json){action='approve';return report(await approveGoal(cwd,planned.goal.manifest.id,planned.goal.proposal!.hash,opts));}
+      if(planned.status==='review_required'&&planned.goal.proposal){
+        if(autoApproveTier){
+          const verdict=evaluateTierAutoApproval(planned.goal.proposal.plan,autoApproveTier);
+          if(verdict.eligible){
+            emit('orchestration.goal.tier_approved',{tier:verdict.tier,proposalHash:planned.goal.proposal.hash,reason:verdict.reason},`Auto-approved (${verdict.tier}): ${verdict.reason}`);
+            action='approve';
+            return report(await approveGoal(cwd,planned.goal.manifest.id,planned.goal.proposal.hash,opts));
+          }
+          emit('orchestration.goal.tier_held',{tier:verdict.tier,proposalHash:planned.goal.proposal.hash,reason:verdict.reason},`Held for human review (${verdict.tier}): ${verdict.reason}`);
+          return planned.exitCode;
+        }
+        if(options.source==='repl'&&options.approve&&!json){action='approve';return report(await approveGoal(cwd,planned.goal.manifest.id,planned.goal.proposal.hash,opts));}
+      }
       return planned.exitCode;
     }
     goalId=p[0]!;

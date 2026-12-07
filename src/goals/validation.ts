@@ -1,7 +1,7 @@
 import {isAbsolute} from 'node:path';
 import {canonicalJson,digest,projectIdentity,canonicalPath} from '../approvals/index.js';
 import {getProviderNames} from '../config.js';
-import {analyzePlan,bindPlan,array,shape,integer,text,strings,pathName,uuid,hex,iso,permits,fail,MAX_PLAN_BYTES} from '../orchestration/validation.js';
+import {analyzePlan,bindPlan,array,shape,integer,text,strings,pathName,uuid,hex,iso,permits,fail,MAX_PLAN_BYTES,MAX_CONCURRENT} from '../orchestration/validation.js';
 import {OrchestrationError} from '../orchestration/types.js';
 import type {GoalRunLink} from '../orchestration/types.js';
 import type {GoalManifest,GoalProposal,GoalAllocation,GoalLimits,PlanningSpend,ProposalSource} from './types.js';
@@ -17,7 +17,7 @@ export function validateGoalLimits(value:unknown):GoalLimits {
   shape(value,['tokenBudget','costBudgetNanos','timeBudgetMs','planningTokens','planningCostNanos','planningTimeMs','maxOutputTokens','maxAgents','maxTasks','maxDepth','maxConcurrent']);
   integer(value.tokenBudget,2,100000000);integer(value.costBudgetNanos,0,1e13);integer(value.timeBudgetMs,2,86400000);
   integer(value.planningTokens,1,value.tokenBudget-1);integer(value.planningCostNanos,0,value.costBudgetNanos);integer(value.planningTimeMs,1,value.timeBudgetMs);integer(value.maxOutputTokens,1,value.planningTokens);
-  integer(value.maxAgents,1,256);integer(value.maxTasks,1,1024);integer(value.maxDepth,0,8);integer(value.maxConcurrent,1,16);return value as unknown as GoalLimits;
+  integer(value.maxAgents,1,256);integer(value.maxTasks,1,1024);integer(value.maxDepth,0,8);integer(value.maxConcurrent,1,MAX_CONCURRENT);return value as unknown as GoalLimits;
 }
 export function validateGoalManifest(value:unknown):GoalManifest {
   shape(value,['version','id','createdAt','deadline','project','runsRoot','goal','preference','workspace','limits','hash'],['team','supervision','planningRepair','routing']);
