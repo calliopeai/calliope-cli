@@ -6,13 +6,11 @@
  * Run `calliope` to start an interactive session.
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
 import * as config from './config.js';
 import { getVersion, checkForUpdates, getLatestVersion, performUpgrade } from './version-check.js';
-import * as os from 'os';
 import { colors } from './styles.js';
 import { getPaletteColor } from './hud/api.js';
+import { loadStartupEnvironment } from './env-files.js';
 
 // Private standalone credential worker: inherit the caller's environment before
 // any project/global env loading. It is only callable through an IPC channel.
@@ -22,40 +20,7 @@ if(process.argv[2]==='--internal-aws-credentials') {
   process.exit(0);
 }
 
-// Load .env / cli.env files (dotenv-style, no dependency)
-function loadEnvFile(filePath: string): void {
-  try {
-    if (!fs.existsSync(filePath)) return;
-    const content = fs.readFileSync(filePath, 'utf-8');
-    for (const line of content.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      // Strip optional "export " prefix
-      const assignment = trimmed.replace(/^export\s+/, '');
-      const eqIndex = assignment.indexOf('=');
-      if (eqIndex === -1) continue;
-      const key = assignment.slice(0, eqIndex).trim();
-      let value = assignment.slice(eqIndex + 1).trim();
-      // Strip surrounding quotes
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-        value = value.slice(1, -1);
-      }
-      // Don't overwrite existing env vars
-      if (!process.env[key]) {
-        process.env[key] = value;
-      }
-    }
-  } catch {
-    // Silently ignore unreadable env files
-  }
-}
-
-// Env file load order (loadEnvFile never overwrites, so earlier = higher
-// priority): real environment > cwd .env > cwd cli.env > global cli.env.
-// The global file lets credentials work from any directory (#219).
-loadEnvFile(path.join(process.cwd(), '.env'));
-loadEnvFile(path.join(process.cwd(), 'cli.env'));
-loadEnvFile(path.join(os.homedir(), '.config', 'calliope', 'cli.env'));
+loadStartupEnvironment();
 
 // Suppress OpenAI/third-party SDK verbose debug output triggered by DEBUG=true
 // (JupyterHub sets DEBUG=true in the container environment which causes OpenAI SDK
@@ -826,9 +791,10 @@ ${bold('ENVIRONMENT VARIABLES')}
   OPENAI_COMPAT_BASE_URL   Generic OpenAI-compatible server URL (e.g. http://localhost:1234/v1)
   OPENAI_COMPAT_API_KEY    API key for the OpenAI-compatible server (if required)
 
-  Variables load from, in priority order: the environment itself, then
-  .env and cli.env in the current directory, then ~/.config/calliope/cli.env
-  (global). Existing values are never overwritten.
+  Variables load from, in priority order: the environment itself, then allowed
+  credentials/preferences from trusted-project .env and cli.env files, then
+  ~/.config/calliope/cli.env (global). Project files cannot set endpoints,
+  permissions, telemetry, process-loader variables, or unknown names.
 
   CALLIOPE_PROVIDER / CALLIOPE_MODEL  Defaults below explicit session/turn choices
   CALLIOPE_PERMISSION_MODE  Default permission mode (auto | auto-safe | confirm)

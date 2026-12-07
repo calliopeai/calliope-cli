@@ -33,6 +33,17 @@ const SECURITY_LOCKED_SETTINGS = [
   'telemetry',
 ];
 
+/** Bind trust decisions to the canonical target rather than a replaceable alias. */
+function projectRegistryKey(projectDir: string): string {
+  const absDir = path.resolve(projectDir);
+  try {
+    const realDir = fs.realpathSync(absDir);
+    return fs.statSync(realDir).isDirectory() ? realDir : absDir;
+  } catch {
+    return absDir;
+  }
+}
+
 // ============================================================================
 // Registry Storage
 // ============================================================================
@@ -85,7 +96,7 @@ function hashFile(filePath: string): string | undefined {
  * Returns { trusted, reason } where reason explains the decision.
  */
 export function checkTrust(projectDir: string): { trusted: boolean; reason: string; changed?: boolean } {
-  const absDir = path.resolve(projectDir);
+  const absDir = projectRegistryKey(projectDir);
   const registry = loadRegistry();
   const entry = registry[absDir];
 
@@ -113,7 +124,7 @@ export function checkTrust(projectDir: string): { trusted: boolean; reason: stri
  * Trust a project directory.
  */
 export function trustProject(projectDir: string, note?: string): void {
-  const absDir = path.resolve(projectDir);
+  const absDir = projectRegistryKey(projectDir);
   const registry = loadRegistry();
   const calliopeMd = path.join(absDir, 'CALLIOPE.md');
 
@@ -131,7 +142,7 @@ export function trustProject(projectDir: string, note?: string): void {
  * Untrust a project directory.
  */
 export function untrustProject(projectDir: string): void {
-  const absDir = path.resolve(projectDir);
+  const absDir = projectRegistryKey(projectDir);
   const registry = loadRegistry();
 
   registry[absDir] = {
@@ -146,9 +157,10 @@ export function untrustProject(projectDir: string): void {
  * Remove a project from the trust registry entirely.
  */
 export function removeFromRegistry(projectDir: string): void {
-  const absDir = path.resolve(projectDir);
+  const absDir = projectRegistryKey(projectDir);
   const registry = loadRegistry();
   delete registry[absDir];
+  delete registry[path.resolve(projectDir)];
   saveRegistry(registry);
 }
 
@@ -189,14 +201,14 @@ export function validateProjectConfig(projectConfig: Record<string, unknown>): s
  *
  * Returns true only if the directory was actually trusted by this call.
  */
-export function autoTrustIfNew(projectDir: string, opts: { optIn?: boolean } = {}): boolean {
-  const optIn = opts.optIn === true || isAutoTrustEnvEnabled();
+export function autoTrustIfNew(projectDir: string, opts: { optIn?: boolean; env?: NodeJS.ProcessEnv } = {}): boolean {
+  const optIn = opts.optIn === true || isAutoTrustEnvEnabled(opts.env);
   if (!optIn) {
     // Deny-by-default: do not trust unknown directories implicitly.
     return false;
   }
 
-  const absDir = path.resolve(projectDir);
+  const absDir = projectRegistryKey(projectDir);
   const registry = loadRegistry();
   if (!(absDir in registry)) {
     trustProject(projectDir);
@@ -205,7 +217,7 @@ export function autoTrustIfNew(projectDir: string, opts: { optIn?: boolean } = {
   return false;
 }
 
-function isAutoTrustEnvEnabled(): boolean {
-  const v = process.env.CALLIOPE_AUTO_TRUST;
+function isAutoTrustEnvEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env.CALLIOPE_AUTO_TRUST;
   return v === '1' || v === 'true' || v === 'yes';
 }
