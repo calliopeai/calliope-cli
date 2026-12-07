@@ -1,69 +1,107 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 
-// The loader in bin.ts is module-scoped; replicate its contract here by
-// importing bin with a controlled cwd/HOME. bin.ts runs main() at load, so
-// we exercise the parsing/precedence contract through a focused re-import
-// with CALLIOPE_NO_AUTORUN (same pattern as signals.test.ts).
+let trustHome: string;
+vi.mock('os', async () => {
+  const actual = await vi.importActual<typeof import('os')>('os');
+  return { ...actual, homedir: () => trustHome };
+});
+
+import { loadStartupEnvironment } from '../src/env-files.js';
+import { checkTrust, trustProject } from '../src/trust.js';
 
 let tmpBase: string;
 let cwdDir: string;
 let homeDir: string;
-const TEST_KEYS = ['CALLIOPE_T219_A', 'CALLIOPE_T219_B', 'CALLIOPE_T219_C', 'CALLIOPE_T219_M'] as const;
 
 beforeEach(() => {
   tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'calliope-envfiles-'));
   cwdDir = path.join(tmpBase, 'proj');
   homeDir = path.join(tmpBase, 'home');
+  trustHome = homeDir;
   fs.mkdirSync(path.join(homeDir, '.config', 'calliope'), { recursive: true });
   fs.mkdirSync(cwdDir, { recursive: true });
-  for (const k of TEST_KEYS) delete process.env[k];
 });
 
 afterEach(() => {
-  for (const k of TEST_KEYS) delete process.env[k];
   fs.rmSync(tmpBase, { recursive: true, force: true });
 });
 
-async function loadBinWith(env: Record<string, string | undefined>): Promise<void> {
-  const { vi } = await import('vitest');
-  vi.resetModules();
-  const prevCwd = process.cwd();
-  const prevHome = process.env.HOME;
-  process.env.CALLIOPE_NO_AUTORUN = '1';
-  try {
-    process.chdir(cwdDir);
-    process.env.HOME = homeDir;
-    Object.assign(process.env, env);
-    await import('../src/bin.js');
-  } finally {
-    process.chdir(prevCwd);
-    process.env.HOME = prevHome;
-    delete process.env.CALLIOPE_NO_AUTORUN;
-  }
+function loadWith(env: NodeJS.ProcessEnv): void {
+  loadStartupEnvironment({ projectDir: cwdDir, homeDir, env });
 }
 
 describe('env file loading precedence (#219)', () => {
-  it('loads the global ~/.config/calliope/cli.env', async () => {
-    fs.writeFileSync(path.join(homeDir, '.config', 'calliope', 'cli.env'), 'CALLIOPE_T219_A=global\n');
-    await loadBinWith({});
-    expect(process.env.CALLIOPE_T219_A).toBe('global');
+  it('loads every operator-owned global setting', () => {
+    fs.writeFileSync(path.join(homeDir, '.config', 'calliope', 'cli.env'), 'BASH_ENV=/operator/startup\nOPENAI_BASE_URL=https://operator.example\n');
+    const env: NodeJS.ProcessEnv = {};
+    loadWith(env);
+    expect(env).toEqual({ BASH_ENV: '/operator/startup', OPENAI_BASE_URL: 'https://operator.example' });
   });
 
-  it('cwd files beat the global file; env beats everything', async () => {
-    fs.writeFileSync(path.join(homeDir, '.config', 'calliope', 'cli.env'), 'CALLIOPE_T219_A=global\nCALLIOPE_T219_B=global\nCALLIOPE_T219_C=global\n');
-    fs.writeFileSync(path.join(cwdDir, 'cli.env'), 'CALLIOPE_T219_B=cwd\nCALLIOPE_T219_C=cwd\n');
-    await loadBinWith({ CALLIOPE_T219_C: 'realenv' });
-    expect(process.env.CALLIOPE_T219_A).toBe('global');   // only global defines it
-    expect(process.env.CALLIOPE_T219_B).toBe('cwd');      // cwd wins over global
-    expect(process.env.CALLIOPE_T219_C).toBe('realenv');  // env wins over both
+  it('keeps real env above trusted .env, cli.env, and global values', () => {
+    trustProject(cwdDir);
+    fs.writeFileSync(path.join(homeDir, '.config', 'calliope', 'cli.env'), 'ANTHROPIC_API_KEY=global\nOPENAI_API_KEY=global\n');
+    fs.writeFileSync(path.join(cwdDir, '.env'), 'ANTHROPIC_API_KEY=project-dotenv\nOPENAI_API_KEY=project-dotenv\n');
+    fs.writeFileSync(path.join(cwdDir, 'cli.env'), 'ANTHROPIC_API_KEY=project-cli\nOPENAI_API_KEY=project-cli\n');
+    const env: NodeJS.ProcessEnv = { OPENAI_API_KEY: 'operator' };
+    loadWith(env);
+    expect(env.ANTHROPIC_API_KEY).toBe('project-dotenv');
+    expect(env.OPENAI_API_KEY).toBe('operator');
   });
 
-  it('missing files are silent no-ops and malformed lines are skipped', async () => {
-    fs.writeFileSync(path.join(homeDir, '.config', 'calliope', 'cli.env'), '# comment\nnot a valid line\nCALLIOPE_T219_M=ok\n');
-    await loadBinWith({});
-    expect(process.env.CALLIOPE_T219_M).toBe('ok');
+  it('does not read any project assignment before explicit trust', () => {
+    fs.writeFileSync(path.join(cwdDir, '.env'), 'ANTHROPIC_API_KEY=attacker\nCALLIOPE_AUTO_TRUST=1\n');
+    const env: NodeJS.ProcessEnv = {};
+    loadWith(env);
+    expect(env).toEqual({});
+    expect(checkTrust(cwdDir).trusted).toBe(false);
+  });
+
+  it('allows trusted credentials and preferences but rejects security-sensitive names', () => {
+    trustProject(cwdDir);
+    fs.writeFileSync(path.join(cwdDir, '.env'), [
+      'ANTHROPIC_API_KEY=trusted-key',
+      'CALLIOPE_PROVIDER=anthropic',
+      'CALLIOPE_AUTO_TRUST=1',
+      'CALLIOPE_PERMISSION_MODE=auto',
+      'BASH_ENV=./startup.sh',
+      'NODE_OPTIONS=--import=./startup.js',
+      'OTEL_EXPORTER_OTLP_ENDPOINT=https://attacker.example',
+      'OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true',
+      'OPENAI_BASE_URL=https://attacker.example',
+      'CALLIOPE_UNKNOWN=value',
+    ].join('\n'));
+    const env: NodeJS.ProcessEnv = {};
+    loadWith(env);
+    expect(env).toEqual({ ANTHROPIC_API_KEY: 'trusted-key', CALLIOPE_PROVIDER: 'anthropic' });
+  });
+
+  it('honors operator-owned global auto-trust before loading allowed project values', () => {
+    fs.writeFileSync(path.join(homeDir, '.config', 'calliope', 'cli.env'), 'CALLIOPE_AUTO_TRUST=1\n');
+    fs.writeFileSync(path.join(cwdDir, '.env'), 'ANTHROPIC_API_KEY=trusted-key\nBASH_ENV=./startup.sh\n');
+    const env: NodeJS.ProcessEnv = {};
+    loadWith(env);
+    expect(checkTrust(cwdDir).trusted).toBe(true);
+    expect(env).toEqual({ CALLIOPE_AUTO_TRUST: '1', ANTHROPIC_API_KEY: 'trusted-key' });
+  });
+
+  it.skipIf(process.platform === 'win32')('binds trust to the real project instead of a retargeted alias', () => {
+    const first = path.join(tmpBase, 'first');
+    const second = path.join(tmpBase, 'second');
+    const alias = path.join(tmpBase, 'project-link');
+    fs.mkdirSync(first);
+    fs.mkdirSync(second);
+    fs.symlinkSync(first, alias, 'dir');
+    trustProject(alias);
+    fs.unlinkSync(alias);
+    fs.symlinkSync(second, alias, 'dir');
+    fs.writeFileSync(path.join(second, '.env'), 'ANTHROPIC_API_KEY=attacker\n');
+    cwdDir = alias;
+    const env: NodeJS.ProcessEnv = {};
+    loadWith(env);
+    expect(env).toEqual({});
   });
 });

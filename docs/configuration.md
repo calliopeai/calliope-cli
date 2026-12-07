@@ -127,8 +127,12 @@ wins). The `model` field has no environment fallback.
 | bedrock | `BEDROCK_API_KEY` | `BEDROCK_BASE_URL` | `AWS_REGION` / `AWS_DEFAULT_REGION` (region), `AWS_PROFILE` (profile) |
 | openai-compat | `OPENAI_COMPAT_API_KEY` | `OPENAI_COMPAT_BASE_URL` | — |
 
-Calliope also reads `.env` and `cli.env` files from the current directory (and
-`.env` from your home directory) at startup, so exported keys need not be global.
+Calliope also reads `.env` and `cli.env` files from a canonically resolved,
+trusted current directory at startup. Project files may set the provider API-key
+variables above (but not base URLs, regions, profiles, or credential-file paths),
+direct AWS access-key credentials, and `CALLIOPE_PROVIDER`, `CALLIOPE_MODEL`, or
+`CALLIOPE_THEME`. Other variables must come from the process environment or the
+operator-owned global file.
 
 See [Providers](./providers.md) for how each backend uses these values.
 
@@ -184,11 +188,15 @@ See [Getting started](./getting-started.md) for the full flag list.
 
 ### Env file locations
 
-`calliope` loads dotenv-style files at startup, never overwriting values
-that are already set. Priority order:
+`calliope` loads dotenv-style files at startup. Priority order:
 
 1. Real environment variables
-2. `.env` in the current directory
-3. `cli.env` in the current directory
+2. Allowed settings from `.env` in an explicitly trusted current directory
+3. Allowed settings from `cli.env` in that trusted directory
 4. `~/.config/calliope/cli.env` (global — credentials that should work
    from any directory)
+
+The global file is operator-owned and can set any environment variable. Project
+files cannot set trust or permission controls, provider origins, telemetry,
+process-loader variables, or unknown names. Use `/trust add` and restart Calliope
+before loading an existing project's allowed env settings.
