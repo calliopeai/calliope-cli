@@ -419,8 +419,8 @@ function supportsBedrockCaching(model: string): boolean {
     usage: data.usage ? {
       inputTokens: data.usage.inputTokens,
       outputTokens: data.usage.outputTokens,
-      ...(typeof data.usage.cacheReadInputTokens === 'number' ? { cacheReadInputTokens: data.usage.cacheReadInputTokens } : {}),
-      ...(typeof data.usage.cacheWriteInputTokens === 'number' ? { cacheCreationInputTokens: data.usage.cacheWriteInputTokens } : {}),
+      ...(typeof data.usage.cacheReadInputTokens === 'number' && data.usage.cacheReadInputTokens > 0 ? { cacheReadInputTokens: data.usage.cacheReadInputTokens } : {}),
+      ...(typeof data.usage.cacheWriteInputTokens === 'number' && data.usage.cacheWriteInputTokens > 0 ? { cacheCreationInputTokens: data.usage.cacheWriteInputTokens } : {}),
     } : undefined,
   };
 }
@@ -774,8 +774,8 @@ async function chatBedrockStreaming(
               usageSeen = typeof meta.usage.inputTokens === 'number' && typeof meta.usage.outputTokens === 'number';
               inputTokens = meta.usage.inputTokens;
               outputTokens = meta.usage.outputTokens;
-              if (typeof meta.usage.cacheReadInputTokens === 'number') cacheReadInputTokens = meta.usage.cacheReadInputTokens;
-              if (typeof meta.usage.cacheWriteInputTokens === 'number') cacheCreationInputTokens = meta.usage.cacheWriteInputTokens;
+              if (typeof meta.usage.cacheReadInputTokens === 'number' && meta.usage.cacheReadInputTokens > 0) cacheReadInputTokens = meta.usage.cacheReadInputTokens;
+              if (typeof meta.usage.cacheWriteInputTokens === 'number' && meta.usage.cacheWriteInputTokens > 0) cacheCreationInputTokens = meta.usage.cacheWriteInputTokens;
             }
             break;
           }
