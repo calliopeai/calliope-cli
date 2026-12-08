@@ -7,6 +7,10 @@
 - Paint the interface with the Calliope AI Workbench brand from the design system's terminal token mapping instead of hand-picked ANSI colours, at the terminal's colour depth (truecolor, 256 or 16). `NO_COLOR` and a piped stdout now turn colour off, `FORCE_COLOR` overrides the detection, and `CALLIOPE_THEME=dark|light|no-color` overrides the stored theme for a run.
 - Headless runs no longer end as successful when a turn is cut off by the output limit or the model replies with nothing. They discard truncated tool calls, ask the model to continue (up to 3 times in a row, reported as `status` events with `continuing: true`), and exit 4 with an `error` if it still fails. Iteration, cost and time limits still apply (#470).
 
+## 3.17.0: Amazon Ergo 1.0 support, Bedrock caching, and streaming reasoning replay
+
+- Add Amazon Ergo 1.0 support across AWS Bedrock (`global.amazon.ergo-1.0`, `us.amazon.ergo-1.0`) and OpenRouter (`amazon/ergo-1.0`) with 1M context, 128K output limits, text-only vision capability, Bedrock prompt caching and cache token accounting, streaming Bedrock `reasoningContent` assembly and multi-turn replay, and OpenRouter reasoning callbacks (#593).
+
 ## 3.16.0: high-concurrency fan-out, pod-native isolation, and tier auto-approval
 
 - Lift `MAX_CONCURRENT` (`16 → 64`) and `fanout --workers` (`1..8 → 1..32`), add pod-native isolation (`--isolation-backend pod`, `pod:sandbox-v1`), and add deterministic `--auto-approve-tier routine|standard` (#588).
