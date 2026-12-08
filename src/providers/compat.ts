@@ -389,7 +389,12 @@ export async function chatOpenAICompatible(
         if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
         const choice = chunk.choices[0];
         if (!choice) continue;
-        if(provider==='deepseek')reasoningContent=deepSeekReasoning((choice.delta as {reasoning_content?:unknown}|undefined)?.reasoning_content,reasoningContent);
+        const deltaExt = choice.delta as { reasoning_content?: unknown; reasoning?: unknown } | undefined;
+        const thoughtDelta = typeof deltaExt?.reasoning_content === 'string'
+          ? deltaExt.reasoning_content
+          : (provider === 'openrouter' && typeof deltaExt?.reasoning === 'string' ? deltaExt.reasoning : undefined);
+        if (thoughtDelta) limits?.onThinking?.(thoughtDelta);
+        if(provider==='deepseek')reasoningContent=deepSeekReasoning(deltaExt?.reasoning_content,reasoningContent);
 
         // Handle text content
         const textDelta = choice.delta?.content;

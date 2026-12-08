@@ -279,6 +279,7 @@ export async function chatBedrock(
   signal?: AbortSignal,
   maxOutputTokens?: number,
   retainCompletedResponse = false,
+  onThinking?: (thought: string) => void,
 ): Promise<LLMResponse> {
   if (maxOutputTokens !== undefined && (!Number.isInteger(maxOutputTokens) || maxOutputTokens < 1)) throw new Error('maxOutputTokens must be a positive integer');
   const region = getAWSRegion();
@@ -299,7 +300,7 @@ export async function chatBedrock(
 
 function supportsBedrockCaching(model: string): boolean {
   const lower = model.toLowerCase();
-  return lower.includes('anthropic.claude') || lower.includes('amazon.nova');
+  return lower.includes('anthropic.claude') || lower.includes('amazon.nova') || lower.includes('amazon.ergo');
 }
 
   const requestBody: Record<string, unknown> = {
@@ -343,7 +344,7 @@ function supportsBedrockCaching(model: string): boolean {
   debugLog(`Bedrock signed request: url=${baseUrl}, host=${new URL(baseUrl).host}, body_sha256=${sha256(bodyStr)}, has_session_token=${!!credentials.sessionToken}, signed_headers=${Object.keys(signed.headers).filter(k => k !== 'Authorization').sort().join(';')}`);
 
   if (isStreaming) {
-    return chatBedrockStreaming(signed.url, signed.headers, bodyStr, onToken!, signal, maxOutputTokens !== undefined, retainCompletedResponse);
+    return chatBedrockStreaming(signed.url, signed.headers, bodyStr, onToken!, signal, maxOutputTokens !== undefined, retainCompletedResponse, onThinking);
   }
 
   // Non-streaming request
@@ -371,7 +372,12 @@ function supportsBedrockCaching(model: string): boolean {
       };
     };
     stopReason?: string;
-    usage?: { inputTokens: number; outputTokens: number };
+    usage?: {
+      inputTokens: number;
+      outputTokens: number;
+      cacheReadInputTokens?: number;
+      cacheWriteInputTokens?: number;
+    };
   };
 
   if (retainCompletedResponse) assertBedrockTerminalResponse(data);
@@ -413,6 +419,8 @@ function supportsBedrockCaching(model: string): boolean {
     usage: data.usage ? {
       inputTokens: data.usage.inputTokens,
       outputTokens: data.usage.outputTokens,
+      ...(typeof data.usage.cacheReadInputTokens === 'number' ? { cacheReadInputTokens: data.usage.cacheReadInputTokens } : {}),
+      ...(typeof data.usage.cacheWriteInputTokens === 'number' ? { cacheCreationInputTokens: data.usage.cacheWriteInputTokens } : {}),
     } : undefined,
   };
 }
@@ -440,7 +448,8 @@ async function chatBedrockStreaming(
   onToken: StreamCallback,
   signal?: AbortSignal,
   bounded = false,
-  retainCompletedResponse = false
+  retainCompletedResponse = false,
+  onThinking?: (thought: string) => void
 ): Promise<LLMResponse> {
   const response = await fetch(url, {
     method: 'POST',
@@ -457,8 +466,11 @@ async function chatBedrockStreaming(
   let content = '';
   const toolCalls: ToolCall[] = [];
   const reasoningContent: unknown[] = [];
+  let currentReasoning: { text?: string; signature?: string; redacted?: Buffer[] } | null = null;
   let inputTokens = 0;
   let outputTokens = 0;
+  let cacheReadInputTokens: number | undefined;
+  let cacheCreationInputTokens: number | undefined;
   let usageSeen = false;
   let finishReason: 'stop' | 'tool_use' | 'length' | 'error' = 'stop';
   let currentToolId = '';
@@ -467,13 +479,30 @@ async function chatBedrockStreaming(
   let currentToolInput = '';
   const blocks = retainCompletedResponse ? new BedrockBlocks() : undefined;
 
+  const finalizeReasoningBlock = (block: { text?: string; signature?: string; redacted?: Buffer[] }): Record<string, unknown> => {
+    if (block.redacted) {
+      return { redactedContent: Buffer.concat(block.redacted).toString('base64') };
+    }
+    return {
+      reasoningText: {
+        text: block.text ?? '',
+        ...(block.signature !== undefined ? { signature: block.signature } : {}),
+      },
+    };
+  };
+  const flushCurrentReasoning = (): void => {
+    if (!currentReasoning) return;
+    reasoningContent.push(finalizeReasoningBlock(currentReasoning));
+    currentReasoning = null;
+  };
+
   let messageStarted = false, contentStarted = false;
   let completed = false;
   const normalized = (): LLMResponse => {
     const assembled = blocks?.result(finishReason);
     let truncatedToolCalls = assembled?.truncatedToolCalls ?? false;
     let keptToolCalls = assembled?.toolCalls ?? toolCalls;
-    const keptReasoning = assembled?.reasoningContent ?? reasoningContent;
+    const keptReasoning = assembled?.reasoningContent ?? (currentReasoning ? [...reasoningContent, finalizeReasoningBlock(currentReasoning)] : reasoningContent);
     if (!blocks && finishReason === 'length') {
       truncatedToolCalls = unparsedToolIds.size > 0 || Boolean(currentToolId);
       keptToolCalls = toolCalls.filter((tc) => !unparsedToolIds.has(tc.id));
@@ -486,7 +515,12 @@ async function chatBedrockStreaming(
       finishReason: blocks ? normalizeFinishReason(finishReason, keptToolCalls.length > 0) : finishReason,
       ...(truncatedToolCalls ? { truncatedToolCalls: true } : {}),
       ...(keptReasoning.length > 0 ? { providerMetadata: { bedrock: { reasoningContent: keptReasoning } } } : {}),
-      usage: bounded && !usageSeen ? undefined : { inputTokens, outputTokens },
+      usage: bounded && !usageSeen ? undefined : {
+        inputTokens,
+        outputTokens,
+        ...(cacheReadInputTokens !== undefined ? { cacheReadInputTokens } : {}),
+        ...(cacheCreationInputTokens !== undefined ? { cacheCreationInputTokens } : {}),
+      },
     };
   };
 
@@ -655,21 +689,48 @@ async function chatBedrockStreaming(
                 content += delta.delta.text;
                 if (delta.delta.text) onToken(delta.delta.text);
               } else if (delta.delta?.toolUse !== undefined) blocks.toolDelta(event.contentBlockIndex, delta.delta.toolUse.input);
-              else blocks.reasoningDelta(event.contentBlockIndex, delta.delta?.reasoningContent);
+              else {
+                blocks.reasoningDelta(event.contentBlockIndex, delta.delta?.reasoningContent);
+                const rc = delta.delta?.reasoningContent as { text?: unknown } | undefined;
+                if (typeof rc?.text === 'string' && rc.text) onThinking?.(rc.text);
+              }
               break;
             }
             if (delta.delta?.text) {
+              flushCurrentReasoning();
               content += delta.delta.text;
               onToken(delta.delta.text);
             }
             if (delta.delta?.toolUse?.input) {
+              flushCurrentReasoning();
               currentToolInput += delta.delta.toolUse.input;
             }
-            if (delta.delta?.reasoningContent) reasoningContent.push(delta.delta.reasoningContent);
+            if (delta.delta?.reasoningContent && typeof delta.delta.reasoningContent === 'object' && !Array.isArray(delta.delta.reasoningContent)) {
+              const rc = delta.delta.reasoningContent as { text?: unknown; signature?: unknown; redactedContent?: unknown; reasoningText?: unknown };
+              if (typeof rc.redactedContent === 'string') {
+                if (currentReasoning && !currentReasoning.redacted) flushCurrentReasoning();
+                currentReasoning ??= { redacted: [] };
+                currentReasoning.redacted!.push(Buffer.from(rc.redactedContent, 'base64'));
+              } else if (typeof rc.text === 'string' || typeof rc.signature === 'string') {
+                if (currentReasoning?.redacted) flushCurrentReasoning();
+                currentReasoning ??= { text: '' };
+                if (typeof rc.text === 'string') {
+                  currentReasoning.text = (currentReasoning.text ?? '') + rc.text;
+                  if (rc.text) onThinking?.(rc.text);
+                }
+                if (typeof rc.signature === 'string') {
+                  currentReasoning.signature = (currentReasoning.signature ?? '') + rc.signature;
+                }
+              } else {
+                flushCurrentReasoning();
+                reasoningContent.push(delta.delta.reasoningContent);
+              }
+            }
             break;
           }
           case 'contentBlockStop': {
             if (blocks) { blocks.stop(event.contentBlockIndex); break; }
+            flushCurrentReasoning();
             if (currentToolId && currentToolName) {
               try {
                 const parsed = JSON.parse(currentToolInput || '{}');
@@ -701,11 +762,20 @@ async function chatBedrockStreaming(
             break;
           }
           case 'metadata': {
-            const meta = event as { usage?: { inputTokens: number; outputTokens: number } };
+            const meta = event as {
+              usage?: {
+                inputTokens: number;
+                outputTokens: number;
+                cacheReadInputTokens?: number;
+                cacheWriteInputTokens?: number;
+              };
+            };
             if (meta.usage) {
               usageSeen = typeof meta.usage.inputTokens === 'number' && typeof meta.usage.outputTokens === 'number';
               inputTokens = meta.usage.inputTokens;
               outputTokens = meta.usage.outputTokens;
+              if (typeof meta.usage.cacheReadInputTokens === 'number') cacheReadInputTokens = meta.usage.cacheReadInputTokens;
+              if (typeof meta.usage.cacheWriteInputTokens === 'number') cacheCreationInputTokens = meta.usage.cacheWriteInputTokens;
             }
             break;
           }
