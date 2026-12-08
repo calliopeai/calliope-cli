@@ -965,6 +965,8 @@ function getBedrockModelDescription(modelId: string): string {
   if (modelId.includes('claude') && modelId.includes('opus')) return 'Most capable Claude model on Bedrock';
   if (modelId.includes('claude') && modelId.includes('sonnet')) return 'Balanced Claude model on Bedrock';
   if (modelId.includes('claude') && modelId.includes('haiku')) return 'Fast Claude model on Bedrock';
+  if (modelId.includes('ergo')) return 'Amazon Ergo agentic reasoning model';
+  if (modelId.includes('nova')) return 'Amazon Nova model on Bedrock';
   if (modelId.includes('titan')) return 'Amazon Titan model';
   if (modelId.includes('llama')) return 'Meta Llama model on Bedrock';
   if (modelId.includes('mistral')) return 'Mistral model on Bedrock';
@@ -1156,6 +1158,8 @@ const DEFAULT_CONTEXT_LIMITS: Record<string, number> = {
   'starcoder': 8192,
   // AWS Bedrock model IDs
   'anthropic.claude': 200000,
+  'amazon.ergo': 1048576,
+  'amazon/ergo': 1048576,
   'amazon.titan-text-premier': 32000,
   'amazon.titan-text-express': 8192,
   'meta.llama3': 128000,
@@ -1211,6 +1215,8 @@ const DEFAULT_MAX_OUTPUT: Record<string, number> = {
   'gpt-4': 8192,
   'gemini-2': 8192,
   'gemini-1.5': 8192,
+  'amazon.ergo': 131072,
+  'amazon/ergo': 131072,
 };
 
 const SORTED_MAX_OUTPUT: Array<[string, number]> = Object.entries(DEFAULT_MAX_OUTPUT)

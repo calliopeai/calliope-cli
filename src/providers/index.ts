@@ -272,7 +272,7 @@ export async function chat(
         } else {
           // Native AWS mode
           const { chatBedrock } = await import('./bedrock.js');
-          response = await chatBedrock(messages, backendTools, actualModel, onToken, options?.signal, maxOutputTokens, limits.retainCompletedResponse);
+          response = await chatBedrock(messages, backendTools, actualModel, onToken, options?.signal, maxOutputTokens, limits.retainCompletedResponse, limits.onThinking);
         }
         break;
       }
