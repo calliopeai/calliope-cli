@@ -275,6 +275,10 @@ export const MODEL_PRICING: Record<string, { input: number; output: number }> = 
   'us.meta.llama3-3-70b-instruct-v1:0': { input: 0.99, output: 0.99 },
   'us.amazon.nova-pro-v1:0': { input: 0.8, output: 3.2 },
   'us.amazon.nova-lite-v1:0': { input: 0.06, output: 0.24 },
+  'global.amazon.ergo-1.0': { input: 1.0, output: 3.0 },
+  'us.amazon.ergo-1.0': { input: 1.1, output: 3.3 },
+  'amazon.ergo-1.0': { input: 1.0, output: 3.0 },
+  'amazon/ergo-1.0': { input: 1.0, output: 3.0 },
   // AWS Bedrock — regional model IDs (legacy)
   'anthropic.claude-3-5-sonnet-20241022-v2:0': { input: 3, output: 15 },
   'anthropic.claude-3-opus-20240229-v1:0': { input: 15, output: 75 },
@@ -307,6 +311,8 @@ export const VISION_PROVIDERS: LLMProvider[] = ['anthropic', 'openai', 'google',
 /**
  * Check if a provider/model supports vision
  */
-export function supportsVision(provider: LLMProvider, _model?: string): boolean {
-  return VISION_PROVIDERS.includes(provider);
+export function supportsVision(provider: LLMProvider, model?: string): boolean {
+  if (!VISION_PROVIDERS.includes(provider)) return false;
+  if (model && model.toLowerCase().includes('amazon.ergo')) return false;
+  return true;
 }
