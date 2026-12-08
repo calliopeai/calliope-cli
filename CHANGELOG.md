@@ -7,6 +7,10 @@
 - Paint the interface with the Calliope AI Workbench brand from the design system's terminal token mapping instead of hand-picked ANSI colours, at the terminal's colour depth (truecolor, 256 or 16). `NO_COLOR` and a piped stdout now turn colour off, `FORCE_COLOR` overrides the detection, and `CALLIOPE_THEME=dark|light|no-color` overrides the stored theme for a run.
 - Headless runs no longer end as successful when a turn is cut off by the output limit or the model replies with nothing. They discard truncated tool calls, ask the model to continue (up to 3 times in a row, reported as `status` events with `continuing: true`), and exit 4 with an `error` if it still fails. Iteration, cost and time limits still apply (#470).
 
+## 3.16.0: high-concurrency fan-out, pod-native isolation, and tier auto-approval
+
+- Lift `MAX_CONCURRENT` (`16 → 64`) and `fanout --workers` (`1..8 → 1..32`), add pod-native isolation (`--isolation-backend pod`, `pod:sandbox-v1`), and add deterministic `--auto-approve-tier routine|standard` (#588).
+
 ## 3.15.0: default auto mode, auto-safe tier, TUI/UX polish, OTel/Prometheus observability, and Windows containment
 
 - Default interactive sessions to prompt-free `auto` mode with uncapped agent loops (`maxIterations: 0`, `circuitBreakersEnabled: false`) and `--confirm` / `--no-auto` opt-outs; harden shell risk classification across quote-aware compound commands and fix `/dev/null` false positives (#569, #570).
