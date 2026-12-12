@@ -28,7 +28,7 @@ import { computeAnchorHash, anchorHashFooter } from './local-model.js';
 export const TOOLS: Tool[] = [
   {
     name: 'shell',
-    description: 'Execute a shell command for running programs, builds, tests, and git commands. Prefer read_file, edit_file, write_file, list_files, and grep for file reading, searching, and editing. Pass timeout_ms (up to 600000) for long-running builds or test suites. For background commands, redirect stdio (</dev/null >/dev/null 2>&1 &).',
+    description: 'Run a shell command (builds, tests, git, programs). Prefer read_file/edit_file/write_file/list_files/grep for file work. Use timeout_ms (up to 600000) for slow commands and redirect stdio (</dev/null >/dev/null 2>&1 &) for background jobs.',
     parameters: {
       type: 'object',
       properties: {
@@ -38,7 +38,7 @@ export const TOOLS: Tool[] = [
         },
         timeout_ms: {
           type: 'number',
-          description: 'Optional timeout in milliseconds (default 120000, max 600000). Use higher values for builds, installs, or slow tests instead of polling with sleep.',
+          description: 'Timeout in ms (default 120000, max 600000).',
         },
       },
       required: ['command'],
@@ -46,7 +46,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file (supports start_line/end_line) or image (png/jpg/gif/webp). Prefer this over shell cat/head/tail/sed.',
+    description: 'Read a text file (start_line/end_line) or image (png/jpg/gif/webp). Prefer this over shell cat/sed.',
     parameters: {
       type: 'object',
       properties: {
@@ -222,7 +222,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'edit_file',
-    description: 'Edit a file by replacing an exact string. Prefer this over write_file for modifications; pass edits[] to apply multiple non-overlapping replacements atomically in one call. Fails if old_string is not found or appears multiple times without replace_all.',
+    description: 'Edit a file by replacing an exact string. Prefer over write_file; pass edits[] for atomic multi-hunk edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -244,13 +244,13 @@ export const TOOLS: Tool[] = [
         },
         edits: {
           type: 'array',
-          description: 'Optional list of { old_string, new_string, replace_all? } replacements to apply atomically in one call instead of old_string/new_string.',
+          description: 'Atomic list of { old_string, new_string, replace_all? } edits',
           items: {
             type: 'object',
             properties: {
-              old_string: { type: 'string', description: 'Exact string to replace' },
-              new_string: { type: 'string', description: 'Replacement string' },
-              replace_all: { type: 'boolean', description: 'Replace all occurrences (default false)' },
+              old_string: { type: 'string' },
+              new_string: { type: 'string' },
+              replace_all: { type: 'boolean' },
             },
             required: ['old_string', 'new_string'],
           },

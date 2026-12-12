@@ -172,7 +172,7 @@ export function classifyError(error: unknown): ClassifiedError {
     lowerMessage.includes('temporarily overloaded')
   ) {
     const headerRetryMs = extractRetryAfterHeaderMs(error);
-    const retryAfterMs = headerRetryMs ?? 5000;
+    const retryAfterMs = headerRetryMs ?? 2500;
     return {
       category: 'server',
       message: 'Provider temporarily overloaded (529)',
