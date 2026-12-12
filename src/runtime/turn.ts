@@ -350,7 +350,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     if (clock && clock.deadline !== null) {
       const totalMs = Math.max(1, clock.deadline - clock.startedAt);
       const remainingMs = clock.deadline - Date.now();
-      const thresholdMs = Math.min(45_000, Math.max(15_000, totalMs * 0.2));
+      const thresholdMs = Math.min(120_000, Math.max(15_000, totalMs * 0.15));
       if (remainingMs > 2_000 && remainingMs <= thresholdMs) {
         reasons.push(`~${Math.max(1, Math.round(remainingMs / 1000))}s remaining`);
       }
