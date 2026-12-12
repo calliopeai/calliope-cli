@@ -49,6 +49,8 @@ export interface AdapterLimits { reasoningEffort?: import('../models/index.js').
   retainCompletedResponse?: boolean;
   /** Optional live reasoning/thinking chunk callback for reasoning models before visible text arrives. */
   onThinking?: (thought: string) => void;
+  /** One-shot recovery flag: suppress native thinking on the next request after a pure-thinking length exhaustion. */
+  disableThinking?: boolean;
 }
 export interface ProviderAttemptBudget {
   /** Conservative rates used by this native reservation, in USD per million tokens. */

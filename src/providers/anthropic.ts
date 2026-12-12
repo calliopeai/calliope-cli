@@ -116,10 +116,12 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
   const chatMessages = messages.filter(m => m.role !== 'system');
 
   // Adaptive thinking improves agentic/coding quality on the models that support it (#147).
-  const thinking = supportsAdaptiveThinking(model)
+  // Allow one-shot suppression on non-bounded recovery turns after pure-thinking length exhaustion.
+  const suppressThinking = Boolean(limits?.disableThinking && !limits?.bounded);
+  const thinking = !suppressThinking && supportsAdaptiveThinking(model)
     ? { type: 'adaptive' as const }
     : undefined;
-  const effort = resolveDefaultAnthropicEffort(model, limits);
+  const effort = suppressThinking ? undefined : resolveDefaultAnthropicEffort(model, limits);
 
   // Convert to Anthropic format
   const anthropicMessages = chatMessages.map(m => {
