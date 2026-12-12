@@ -387,6 +387,7 @@ describe('runGoalImpl audit and verification loop', () => {
 describe('headless `calliope goal` runner', () => {
   beforeEach(() => {
     vi.stubEnv('OPENAI_API_KEY', 'sk-test-goal');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant-test-goal');
   });
   afterEach(() => {
     vi.unstubAllEnvs();
