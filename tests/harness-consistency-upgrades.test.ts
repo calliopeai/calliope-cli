@@ -74,6 +74,25 @@ describe('harness consistency upgrades', () => {
       expect(res.result).toContain('BG_STARTED');
       expect(elapsed).toBeLessThan(3500);
     });
+
+    it('closes stdin (immediate EOF) and sets non-interactive env defaults to prevent apt/git hangs', async () => {
+      const started = Date.now();
+      const res = await executeTool(
+        {
+          id: 'call-noninteractive',
+          name: 'shell',
+          arguments: {
+            command: 'read -r line || true; echo "DF=$DEBIAN_FRONTEND GIT=$GIT_TERMINAL_PROMPT PIP=$PIP_NO_INPUT LINE=$line"',
+            timeout_ms: 5000,
+          },
+        },
+        tmpDir,
+      );
+      const elapsed = Date.now() - started;
+      expect(res.isError).toBeFalsy();
+      expect(res.result).toContain('DF=noninteractive GIT=0 PIP=1 LINE=');
+      expect(elapsed).toBeLessThan(2500);
+    });
   });
 
   describe('parseHeadlessResume', () => {

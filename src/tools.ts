@@ -1195,8 +1195,16 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     const proc = spawn('bash', ['-c', command], {
       cwd,
       detached: detachedProcess,
-      env: { ...process.env, TERM: 'dumb' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      // Prevent interactive prompts (apt/tzdata debconf, git credential prompts, pip)
+      // from hanging until timeout when no TTY is attached.
+      env: {
+        DEBIAN_FRONTEND: 'noninteractive',
+        GIT_TERMINAL_PROMPT: '0',
+        PIP_NO_INPUT: '1',
+        ...process.env,
+        TERM: 'dumb',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     const stopped = bindProcessCancellation(proc, signal);

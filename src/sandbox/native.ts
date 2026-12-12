@@ -349,8 +349,14 @@ function executeWithSeatbelt(
     const child = spawn('sandbox-exec', ['-p', profile, 'bash', '-c', command], {
       cwd,
       detached: detachedProcess,
-      env: { ...process.env, TERM: 'dumb' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        DEBIAN_FRONTEND: 'noninteractive',
+        GIT_TERMINAL_PROMPT: '0',
+        PIP_NO_INPUT: '1',
+        ...process.env,
+        TERM: 'dumb',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     const stopped = bindProcessCancellation(child, options.signal);
