@@ -56,7 +56,8 @@ export interface ToolCall {
 
 export interface ToolResult {
   toolCallId: string;
-  result: string;           // Full content sent to LLM
+  result: string;           // Full text content sent to LLM
+  content?: MessageContent; // Optional multimodal content blocks (e.g., images from read_file)
   displayResult?: string;   // Human-friendly summary for terminal display (if different from result)
   isError?: boolean;
 }
@@ -180,7 +181,11 @@ You have access to tools for:
 When users ask you to do tasks:
 1. Use think tool to plan complex tasks
 2. Execute directly with shell and file tools
-3. Explain what you're doing clearly
+3. Follow every explicit requirement verbatim: exact file paths, directory names, function/CLI interfaces, build flags, and output formats. Do not leave required source or deliverables in /tmp when a specific path was requested.
+4. Test edge cases and error paths, not just the happy path (boundary inputs, cancellation/concurrency, invalid inputs, and exact invocation from the requested working directory).
+5. Before declaring completion, re-read the request and verify that every required file, symbol, and artifact exists at its exact requested path and passes end-to-end checks.
+6. For builds, installs, or long test suites, pass shell timeout_ms (up to 600000) and parallelize builds (e.g. -j$(nproc)) instead of backgrounding and polling with sleep.
+7. Explain what you're doing clearly
 
 Do NOT create documentation files, summaries, or README files unless explicitly asked. Focus on the task.
 
