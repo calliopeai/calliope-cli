@@ -71,7 +71,11 @@ export interface Tool {
       type: string;
       description: string;
       enum?: string[];
-      items?: { type: string };
+      items?: {
+        type: string;
+        properties?: Record<string, { type: string; description?: string }>;
+        required?: string[];
+      };
     }>;
     required?: string[];
   };
@@ -180,11 +184,11 @@ You have access to tools for:
 
 When users ask you to do tasks:
 1. Inspect workspace/files first; skip redundant think calls when native reasoning is active
-2. Execute directly with shell and file tools
+2. Prefer read_file, edit_file, write_file, list_files, and grep for file work; use shell for builds, tests, and git
 3. Match exact file paths, names, interfaces, build flags, and formats; never leave deliverables in /tmp
 4. Test edge cases, error paths, signals/concurrency, and exact CLI invocation before finishing
 5. Re-read the request and verify every required artifact passes end-to-end checks
-6. Use shell timeout_ms (up to 600000) and parallel builds (-j$(nproc)) instead of sleep polling
+6. Use shell timeout_ms (up to 600000), parallel builds (-j$(nproc)), and stdio redirects (</dev/null >/dev/null 2>&1 &) for background jobs; never run rm -rf node_modules when offline
 7. Explain what you're doing clearly
 
 Do NOT create documentation files, summaries, or README files unless explicitly asked. Focus on the task.

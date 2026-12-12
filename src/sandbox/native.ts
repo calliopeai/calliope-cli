@@ -191,8 +191,9 @@ export function isSeatbeltAvailable(): boolean {
   }
 
   try {
-    // sandbox-exec exists on macOS by default, just verify the binary is present
-    execFileSync('which', ['sandbox-exec'], { stdio: 'pipe' });
+    // Verify sandbox-exec both exists and can apply a policy (nested macOS
+    // Seatbelt sandboxes fail with exit 71 / Operation not permitted).
+    execFileSync('sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], { stdio: 'pipe', timeout: 2000 });
     _seatbeltAvailable = true;
   } catch {
     _seatbeltAvailable = false;
@@ -333,28 +334,82 @@ function executeWithSeatbelt(
   cwd: string,
   options: NativeSandboxOptions = {},
 ): Promise<NativeSandboxResult> {
-  const timeout = options.timeout || 60000;
+  const timeout = options.timeout || 120000;
   const profile = buildSeatbeltProfile(cwd, options);
 
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let settled = false;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
     let stdoutTruncated = false;
     let stderrTruncated = false;
 
     const child = spawn('sandbox-exec', ['-p', profile, 'bash', '-c', command], {
       cwd,
       detached: detachedProcess,
-      timeout,
-      env: { ...process.env, TERM: 'dumb' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        DEBIAN_FRONTEND: 'noninteractive',
+        GIT_TERMINAL_PROMPT: '0',
+        PIP_NO_INPUT: '1',
+        ...process.env,
+        TERM: 'dumb',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     const stopped = bindProcessCancellation(child, options.signal);
+
+    const finish = async (code: number | null, detachedBg = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      if (!detachedBg) {
+        await stopped;
+      } else {
+        child.stdout?.removeAllListeners('data');
+        child.stderr?.removeAllListeners('data');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref?.();
+      }
+
+      if (stdoutTruncated) stdout += TRUNCATION_WARNING;
+      if (stderrTruncated) stderr += TRUNCATION_WARNING;
+      if (detachedBg && !timedOut) {
+        stdout += '\n\n[Note: Shell exited while a background process kept stdout/stderr open. For background jobs, redirect stdio (</dev/null >/dev/null 2>&1 &).]';
+      }
+
+      if (timedOut) {
+        resolve({
+          stdout,
+          stderr: stderr + '\nExecution timed out',
+          exitCode: 124,
+          sandboxed: true,
+          backend: 'seatbelt',
+        });
+      } else {
+        resolve({
+          stdout,
+          stderr,
+          exitCode: code || 0,
+          sandboxed: true,
+          backend: 'seatbelt',
+        });
+      }
+    };
+
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGKILL');
+      try {
+        if (detachedProcess && child.pid) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        try { child.kill('SIGKILL'); } catch { /* already dead */ }
+      }
+      void finish(124, true);
     }, timeout);
 
     child.stdout.on('data', (data) => {
@@ -377,34 +432,21 @@ function executeWithSeatbelt(
       }
     });
 
-    child.on('close', async (code) => {
-      clearTimeout(timer);
-      await stopped;
+    child.on('exit', (code) => {
+      if (settled) return;
+      exitDrainTimer = setTimeout(() => { void finish(code, true); }, 300);
+      exitDrainTimer.unref?.();
+    });
 
-      if (stdoutTruncated) stdout += TRUNCATION_WARNING;
-      if (stderrTruncated) stderr += TRUNCATION_WARNING;
-
-      if (timedOut) {
-        resolve({
-          stdout,
-          stderr: stderr + '\nExecution timed out',
-          exitCode: 124,
-          sandboxed: true,
-          backend: 'seatbelt',
-        });
-      } else {
-        resolve({
-          stdout,
-          stderr,
-          exitCode: code || 0,
-          sandboxed: true,
-          backend: 'seatbelt',
-        });
-      }
+    child.on('close', (code) => {
+      void finish(code, false);
     });
 
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       resolve({
         stdout: '',
         stderr: err.message,

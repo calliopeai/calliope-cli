@@ -289,9 +289,12 @@ export async function chatAnthropic(
   if (!apiKey) throw new Error('Anthropic API key not configured');
 
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
+  // Shared retry handling in providers/index.ts (`withRetry`) owns backoff and
+  // surfaces retry telemetry via `onRetry`. Disabling the SDK's hidden internal
+  // retries prevents silent 100s+ nested backoff stalls on 429/529 responses.
   const client = getAnthropicClient(apiKey, config.getBaseUrl('anthropic')?.replace(/\/v1\/?$/, ''), {
     ...(framing ? { fetch: framing.fetch } : {}),
-    ...(limits?.bounded ? { maxRetries: 0 } : {}),
+    maxRetries: 0,
   });
 
   const request=prepareAnthropicRequest(messages,tools,model,!!onToken,limits);
