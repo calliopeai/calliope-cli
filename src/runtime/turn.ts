@@ -263,6 +263,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     || (error instanceof Error && error.name === 'RuntimeBudgetExceeded');
   let completionChecks = recovered?.progress.completionChecks ?? 0;
   let continuations = recovered?.runtimeState.continuations ?? 0;
+  let forceDisableThinkingOnce = false;
   let verification: CompletionVerification | undefined;
   const completionLimit = recovered?.progress.completionLimit ?? completionCheckLimit(options.completionCheck, options.maxCompletionChecks);
   const limit = recovered ? recovered.progress.iterationLimit ?? Infinity : resolveIterationLimit(options.maxIterations ?? config.get('maxIterations'));
@@ -833,7 +834,9 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         await boundary(false);
         throwIfCancelled(signal);
         const primaryOperation = providerOperation('primary');
-        let response = await request(currentRequest, {}, true, primaryOperation);
+        const primaryExtra: ChatOptions = forceDisableThinkingOnce ? { disableThinking: true } : {};
+        forceDisableThinkingOnce = false;
+        let response = await request(currentRequest, primaryExtra, true, primaryOperation);
         throwIfCancelled(signal);
         // A reply cut off by the output limit may carry a partial tool call: never run, store or repair it.
         if (options.continueOnLength && response.finishReason === 'length' && response.toolCalls?.length) response = { ...response, toolCalls: undefined };
@@ -899,7 +902,13 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
             break;
           }
           await hostCallback('onContinue', () => options.onContinue?.({ reason: truncated ? 'length' : 'empty', attempt: continuations, max: MAX_CONSECUTIVE_CONTINUATIONS, iteration: iterations }));
-          messages.current.push({ role: 'user', content: 'Please continue where you left off.' });
+          const exhaustedThinkingOnly = truncated && !response.content?.trim() && !pendingCalls?.length;
+          if (exhaustedThinkingOnly) {
+            forceDisableThinkingOnce = true;
+            messages.current.push({ role: 'user', content: 'Your previous turn exhausted the output token limit during internal reasoning before emitting a response or tool call. Proceed immediately with a concrete tool call or incremental step now.' });
+          } else {
+            messages.current.push({ role: 'user', content: 'Please continue where you left off.' });
+          }
           if (runtimeState) { effect({ kind: 'quiescent' }); await checkpoint('active'); }
           await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
           continue;
