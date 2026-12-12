@@ -57,6 +57,40 @@ export class ProviderRefusalError extends Error {
 /**
  * Classify an error and provide actionable suggestions
  */
+function extractRetryAfterHeaderMs(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const headers = (error as { headers?: unknown }).headers;
+  if (!headers || typeof headers !== 'object') return undefined;
+  const readHeader = (name: string): string | null | undefined => {
+    if (typeof (headers as { get?: unknown }).get === 'function') {
+      return (headers as { get: (k: string) => string | null }).get(name);
+    }
+    const record = headers as Record<string, unknown>;
+    for (const [k, v] of Object.entries(record)) {
+      if (k.toLowerCase() === name && (typeof v === 'string' || typeof v === 'number')) {
+        return String(v);
+      }
+    }
+    return undefined;
+  };
+  const msRaw = readHeader('retry-after-ms');
+  if (msRaw) {
+    const ms = Number(msRaw);
+    if (Number.isFinite(ms) && ms > 0) return Math.round(ms);
+  }
+  const secRaw = readHeader('retry-after');
+  if (secRaw) {
+    const secs = Number(secRaw);
+    if (Number.isFinite(secs) && secs > 0) return Math.round(secs * 1000);
+    const dateMs = Date.parse(secRaw);
+    if (Number.isFinite(dateMs)) {
+      const delta = dateMs - Date.now();
+      if (delta > 0) return delta;
+    }
+  }
+  return undefined;
+}
+
 export function classifyError(error: unknown): ClassifiedError {
   if (error instanceof ProviderRefusalError) return {
     category: 'invalid_request', message: error.message, suggestion: 'Inspect the recorded refusal and the provider policy.', retryable: false,
@@ -114,14 +148,35 @@ export function classifyError(error: unknown): ClassifiedError {
     /\b429\b/.test(message) ||
     lowerMessage.includes('quota exceeded')  // Generic rate limit (not billing)
   ) {
-    // Try to extract retry-after from error
+    // Prefer HTTP retry-after headers attached by provider SDKs (e.g. Anthropic APIError),
+    // falling back to text matching, then 60s default (capped by withRetry maxDelayMs).
+    const headerRetryMs = extractRetryAfterHeaderMs(error);
     const retryMatch = message.match(/retry.?after[:\s]+(\d+)/i);
-    const retryAfterMs = retryMatch ? parseInt(retryMatch[1]!) * 1000 : 60000;
+    const retryAfterMs = headerRetryMs ?? (retryMatch ? parseInt(retryMatch[1]!) * 1000 : 60000);
 
     return {
       category: 'rate_limit',
       message: 'Rate limit exceeded',
       suggestion: `Wait ${Math.round(retryAfterMs / 1000)} seconds and try again, or switch providers with /provider.`,
+      retryable: true,
+      retryAfterMs,
+    };
+  }
+
+  // Provider overloaded (Anthropic HTTP 529 / overloaded_error)
+  if (
+    numericStatus === 529 ||
+    /\b529\b/.test(message) ||
+    lowerMessage.includes('overloaded_error') ||
+    lowerMessage.includes('api is overloaded') ||
+    lowerMessage.includes('temporarily overloaded')
+  ) {
+    const headerRetryMs = extractRetryAfterHeaderMs(error);
+    const retryAfterMs = headerRetryMs ?? 5000;
+    return {
+      category: 'server',
+      message: 'Provider temporarily overloaded (529)',
+      suggestion: 'The provider is temporarily overloaded. Retrying with backoff.',
       retryable: true,
       retryAfterMs,
     };

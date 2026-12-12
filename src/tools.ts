@@ -28,7 +28,7 @@ import { computeAnchorHash, anchorHashFooter } from './local-model.js';
 export const TOOLS: Tool[] = [
   {
     name: 'shell',
-    description: 'Execute a shell command and return the output. Use for running programs, builds, tests, git commands, file operations, etc. Pass timeout_ms (up to 600000) for long-running builds or test suites.',
+    description: 'Execute a shell command for running programs, builds, tests, and git commands. Prefer read_file, edit_file, write_file, list_files, and grep for file reading, searching, and editing. Pass timeout_ms (up to 600000) for long-running builds or test suites. For background commands, redirect stdio (</dev/null >/dev/null 2>&1 &).',
     parameters: {
       type: 'object',
       properties: {
@@ -46,7 +46,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file or image (png/jpg/gif/webp)',
+    description: 'Read a text file (supports start_line/end_line) or image (png/jpg/gif/webp). Prefer this over shell cat/head/tail/sed.',
     parameters: {
       type: 'object',
       properties: {
@@ -1118,7 +1118,10 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     }
 
     if (result.exitCode !== 0) {
-      return `Exit code ${result.exitCode}\n${output}`;
+      const offlineHint = !networkEnabled && /ENOTFOUND|EAI_AGAIN|Could not resolve host|Temporary failure in name resolution|network is unreachable|listen EPERM|connect EPERM|EPERM.*(?:127\.0\.0\.1|localhost|::1)/i.test(rawOutput)
+        ? '\n\n[Note: Shell network and socket access is disabled in sandbox mode (set CALLIOPE_SHELL_NETWORK=1 to enable). Do not retry socket bind/network install loops or run rm -rf node_modules; test in-process or mock network calls instead.]'
+        : '';
+      return `Exit code ${result.exitCode}\n${output}${offlineHint}`;
     }
     return output || '(no output)';
   }
@@ -1184,7 +1187,45 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       stderrBuf.append(chunk);
     });
 
+    let settled = false;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = async (code: number | null, detachedBg = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      if (!detachedBg) {
+        await stopped;
+      } else {
+        proc.stdout?.removeAllListeners('data');
+        proc.stderr?.removeAllListeners('data');
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+        proc.unref?.();
+      }
+      const stdout = stdoutBuf.render();
+      const stderr = stderrBuf.render();
+      let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
+
+      if (stdoutBuf.isTruncated() || stderrBuf.isTruncated()) {
+        output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
+      }
+      if (detachedBg) {
+        output += '\n\n[Note: Shell exited while a background process kept stdout/stderr open. For background jobs, redirect stdio (</dev/null >/dev/null 2>&1 &).]';
+      }
+
+      if (code !== 0 && code !== null) {
+        resolve(`Exit code ${code}\n${output}`);
+      } else {
+        resolve(output || '(no output)');
+      }
+    };
+
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       try {
         if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGTERM');
         else proc.kill('SIGTERM');
@@ -1207,26 +1248,23 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands)${partialSuffix}`));
     }, timeout);
 
-    proc.on('close', async (code) => {
-      clearTimeout(timer);
-      await stopped;
-      const stdout = stdoutBuf.render();
-      const stderr = stderrBuf.render();
-      let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
+    proc.on('exit', (code) => {
+      if (settled) return;
+      // If a backgrounded grandchild keeps stdout/stderr open, 'close' won't fire
+      // until that grandchild exits. Allow a brief drain window, then resolve cleanly.
+      exitDrainTimer = setTimeout(() => { void finish(code, true); }, 300);
+      exitDrainTimer.unref?.();
+    });
 
-      if (stdoutBuf.isTruncated() || stderrBuf.isTruncated()) {
-        output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
-      }
-
-      if (code !== 0) {
-        resolve(`Exit code ${code}\n${output}`);
-      } else {
-        resolve(output || '(no output)');
-      }
+    proc.on('close', (code) => {
+      void finish(code, false);
     });
 
     proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       reject(err);
     });
   });
