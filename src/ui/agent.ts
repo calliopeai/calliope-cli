@@ -28,6 +28,17 @@ import { shouldCheckpoint, createCheckpoint } from '../checkpoint.js';
 import { startPreventSleep, stopPreventSleep } from '../prevent-sleep.js';
 import { resolveIterationLimit, formatIterationProgress, isFiniteIterationLimit } from '../iteration-limit.js';
 import { formatBudgetHalt } from '../budget.js';
+import {
+  GOAL_COMPLETE_MARKER,
+  buildGoalAuditPrompt,
+  buildGoalInitialPrompt,
+  detectGoalMarker,
+  formatWaitDuration,
+  planGoalRecoveryWait,
+  runGoalVerificationCommand,
+  waitForGoalRecovery,
+  type GoalRunOptions,
+} from '../goal-mode.js';
 
 function summarizeMessageContent(content: MessageContent): string {
   if (typeof content === 'string') {
@@ -57,6 +68,7 @@ export interface AgentContext {
   provider: LLMProvider;
   model: string | undefined;
   onRoute?: (decision: RoutingDecision) => void;
+  onTurnError?: (error: unknown) => void;
   preferenceSources?: RoutingDecision['preferenceSources'];
   afterLoopTurn?: () => Promise<boolean>;
   mode: Mode;
@@ -450,6 +462,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       },
       onIterationEnd: () => { ctx.ledger?.endIteration(finalResponse ? 'success' : undefined); },
       onError: (error, index) => {
+        ctx.onTurnError?.(error);
         clearDisplay();
         ctx.ledger?.endIteration('error');
         const message = approvalDisplayText(formatError(error, { provider, retrying: false }));
@@ -496,6 +509,7 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
     if (ctx.mode === 'plan' && result.totals.toolCalls === 0 && result.reason !== 'cancelled') ctx.addMessage('system', '⚠ Unverified plan — the agent read nothing to produce this. Ask it to verify (it can read files in plan mode), or treat claims as assumptions.');
     return ['completed', 'waiting_for_user'].includes(result.reason);
   } catch (error) {
+    ctx.onTurnError?.(error);
     const recoveryFailure = error instanceof SessionRecoveryError;
     const cancelled = !recoveryFailure && (ctx.signal?.aborted || isCancellation(error));
     if (recoveryFailure || !cancelled && !errorShown) ctx.addMessage('error', approvalDisplayText(formatError(error, { provider, retrying: false })));
@@ -615,6 +629,278 @@ export async function runLoopImpl(ctx: AgentContext, prompt: string, maxIter: nu
           || (finalStatus === 'stopped' && completionPromise
             ? `Stopped after ${completedIterations} iterations without matching completion promise`
             : undefined),
+      });
+    }
+    ctx.setLoopActive(false);
+    ctx.setIsProcessing(false);
+    stopPreventSleep();
+  }
+}
+
+export interface RunGoalDeps {
+  runTurnFn?: (ctx: AgentContext, prompt: MessageContent) => Promise<boolean>;
+  verifyFn?: typeof runGoalVerificationCommand;
+  waitFn?: typeof waitForGoalRecovery;
+  now?: () => number;
+  delayMs?: number;
+}
+
+/**
+ * Free-form autonomous goal runner (`/goal`).
+ *
+ * Runs self-audited rounds until the agent emits `<!-- GOAL_COMPLETE -->`
+ * (and optional `--verify` passes), emits `<!-- GOAL_CANCELLED -->`, or hits
+ * round/cost/time limits or user cancellation. Automatically waits and resumes
+ * across quota resets, rate limits, server overload, and transient network errors.
+ */
+export async function runGoalImpl(
+  ctx: AgentContext,
+  goal: string,
+  options: GoalRunOptions,
+  deps?: RunGoalDeps,
+): Promise<void> {
+  const runTurnFn = deps?.runTurnFn ?? runAgentImpl;
+  const verifyFn = deps?.verifyFn ?? runGoalVerificationCommand;
+  const waitFn = deps?.waitFn ?? waitForGoalRecovery;
+  const now = deps?.now ?? Date.now;
+  const delayMs = deps?.delayMs ?? 500;
+  const maxRounds = options.maxRounds;
+  const startedAt = now();
+  const deadline = options.maxTime !== undefined ? startedAt + options.maxTime * 1000 : null;
+  const baselineCost = ctx.ledger?.getTotals().totalCost ?? ctx.stats.cost;
+  const projectDir = ctx.sessionRef.current?.projectPath ?? process.cwd();
+
+  ctx.setIsProcessing(true);
+  startPreventSleep();
+
+  let completedRounds = 0;
+  let recoveryAttempt = 0;
+  let outcome: 'running' | 'completed' | 'cancelled' | 'budget' | 'error' = 'running';
+  let errorSummary: string | undefined;
+  let pendingVerifyFailure: { output: string; exitCode: number | null } | undefined;
+
+  const goalRunId = ctx.ledger?.startRun('loop', goal, {
+    completionPromise: GOAL_COMPLETE_MARKER,
+    maxIterations: isFiniteIterationLimit(maxRounds) ? maxRounds : null,
+  });
+
+  const handleRecoverableWait = async (err: unknown, messageCountBeforeRound: number): Promise<'retry' | 'stop'> => {
+    const plan = planGoalRecoveryWait(err, recoveryAttempt + 1, {
+      provider: ctx.actualProvider || ctx.provider,
+      nowMs: now(),
+    });
+    if (!plan) return 'stop';
+
+    if (deadline !== null && now() + plan.delayMs >= deadline) {
+      ctx.addMessage('system', `[!] Goal stopped: ${plan.reason}, and waiting ${formatWaitDuration(plan.delayMs)} would exceed --max-time (${options.maxTime}s).`);
+      outcome = 'budget';
+      errorSummary = `Time limit reached while waiting for ${plan.kind} reset`;
+      return 'stop';
+    }
+
+    recoveryAttempt += 1;
+    // Drop any unanswered user prompt appended during the failed round before retrying.
+    if (ctx.llmMessages.current.length > messageCountBeforeRound && ctx.llmMessages.current.at(-1)?.role === 'user') {
+      ctx.llmMessages.current.splice(messageCountBeforeRound);
+    }
+
+    const resumeAt = new Date(now() + plan.delayMs).toISOString();
+    ctx.addMessage(
+      'system',
+      `[goal] Paused (${plan.reason}, ${plan.source}): waiting ${formatWaitDuration(plan.delayMs)} before retry #${recoveryAttempt} (resumes ~${resumeAt}). Use /goal stop to cancel.`,
+    );
+    ctx.setThinkingState({
+      status: `Waiting for ${plan.kind === 'quota' ? 'quota reset' : 'retry'}...`,
+      detail: `${formatWaitDuration(plan.delayMs)} remaining (attempt #${recoveryAttempt})`,
+      iteration: completedRounds,
+      maxIterations: isFiniteIterationLimit(maxRounds) ? maxRounds : undefined,
+    });
+
+    try {
+      await waitFn(plan.delayMs, ctx.signal, remainingMs => {
+        ctx.setThinkingState({
+          status: `Waiting for ${plan.kind === 'quota' ? 'quota reset' : 'retry'}...`,
+          detail: `${formatWaitDuration(remainingMs)} remaining (attempt #${recoveryAttempt})`,
+          iteration: completedRounds,
+          maxIterations: isFiniteIterationLimit(maxRounds) ? maxRounds : undefined,
+        });
+      });
+    } catch (waitErr) {
+      if (ctx.signal?.aborted || ctx.loopCancelledRef.current || isCancellation(waitErr)) {
+        ctx.addMessage('system', 'Goal cancelled by user.');
+        outcome = 'cancelled';
+        return 'stop';
+      }
+      throw waitErr;
+    } finally {
+      ctx.setThinkingState(null);
+    }
+
+    if (ctx.loopCancelledRef.current || ctx.signal?.aborted) {
+      ctx.addMessage('system', 'Goal cancelled by user.');
+      outcome = 'cancelled';
+      return 'stop';
+    }
+
+    ctx.addMessage('system', `[goal] Resuming round ${formatIterationProgress(completedRounds, maxRounds)} (retry #${recoveryAttempt}).`);
+    return 'retry';
+  };
+
+  try {
+    for (let i = 0; i < maxRounds; i++) {
+      if (ctx.loopCancelledRef.current || ctx.signal?.aborted) {
+        ctx.addMessage('system', 'Goal cancelled by user.');
+        outcome = 'cancelled';
+        break;
+      }
+
+      if (deadline !== null && now() >= deadline) {
+        ctx.addMessage('system', `[!] Goal stopped: reached --max-time (${options.maxTime}s) after ${completedRounds} round${completedRounds === 1 ? '' : 's'}.`);
+        outcome = 'budget';
+        errorSummary = `Time limit reached (${options.maxTime}s)`;
+        break;
+      }
+
+      if (options.maxCost !== undefined) {
+        const spent = Math.max(0, (ctx.ledger?.getTotals().totalCost ?? ctx.stats.cost) - baselineCost);
+        if (spent >= options.maxCost) {
+          ctx.addMessage('system', `[!] Goal stopped: reached --max-cost ($${spent.toFixed(4)} / $${options.maxCost}).`);
+          outcome = 'budget';
+          errorSummary = `Cost limit reached ($${options.maxCost})`;
+          break;
+        }
+      }
+
+      completedRounds = i + 1;
+      ctx.setLoopIteration(completedRounds);
+      ctx.addMessage('system', `Goal round ${formatIterationProgress(completedRounds, maxRounds)}`);
+
+      const roundPrompt = i === 0
+        ? buildGoalInitialPrompt(goal, { verify: options.verify })
+        : buildGoalAuditPrompt(goal, completedRounds, maxRounds, pendingVerifyFailure
+          ? { verifyCommand: options.verify, verifyFailure: pendingVerifyFailure.output, exitCode: pendingVerifyFailure.exitCode }
+          : undefined);
+      const savedVerifyFailure = pendingVerifyFailure;
+      pendingVerifyFailure = undefined;
+
+      const messageCountBeforeRound = ctx.llmMessages.current.length;
+      let lastTurnError: unknown;
+      const roundCtx: AgentContext = {
+        ...ctx,
+        onTurnError: (err) => {
+          lastTurnError = err;
+          ctx.onTurnError?.(err);
+        },
+      };
+
+      try {
+        const turnOk = await runTurnFn(roundCtx, roundPrompt);
+        if (!turnOk) {
+          if (ctx.signal?.aborted || ctx.loopCancelledRef.current) {
+            outcome = 'cancelled';
+            errorSummary = 'Goal cancelled by user';
+            break;
+          }
+          if (lastTurnError !== undefined && await handleRecoverableWait(lastTurnError, messageCountBeforeRound) === 'retry') {
+            pendingVerifyFailure = savedVerifyFailure;
+            i -= 1;
+            continue;
+          }
+          if (outcome === 'running') {
+            outcome = 'error';
+            errorSummary = 'Turn stopped; remaining goal rounds paused';
+          }
+          break;
+        }
+
+        if (ctx.afterLoopTurn && !await ctx.afterLoopTurn()) {
+          outcome = ctx.signal?.aborted || ctx.loopCancelledRef.current ? 'cancelled' : 'error';
+          errorSummary = outcome === 'cancelled'
+            ? 'Goal cancelled by user'
+            : 'Turn stopped; remaining goal rounds paused';
+          break;
+        }
+
+        // Successful round clears any backoff streak.
+        recoveryAttempt = 0;
+
+        if (ctx.loopCancelledRef.current || ctx.signal?.aborted) {
+          ctx.addMessage('system', 'Goal cancelled by user.');
+          outcome = 'cancelled';
+          break;
+        }
+
+        const lastMessage = [...ctx.llmMessages.current].reverse().find(m => m.role === 'assistant');
+        const marker = detectGoalMarker(lastMessage?.content);
+
+        if (marker === 'cancelled') {
+          ctx.addMessage('system', 'Goal cancelled by agent.');
+          outcome = 'cancelled';
+          break;
+        }
+
+        if (marker === 'complete') {
+          if (options.verify) {
+            ctx.addMessage('system', `Running goal verification: ${options.verify}`);
+            const verified = await verifyFn(options.verify, projectDir, ctx.signal);
+            if (ctx.loopCancelledRef.current || ctx.signal?.aborted) {
+              ctx.addMessage('system', 'Goal cancelled by user.');
+              outcome = 'cancelled';
+              break;
+            }
+            if (verified.passed) {
+              ctx.addMessage('system', `✓ Verification passed and goal completed in ${completedRounds} round${completedRounds === 1 ? '' : 's'}.`);
+              outcome = 'completed';
+              break;
+            }
+            ctx.addMessage('system', `[!] Verification failed (exit ${verified.exitCode ?? 'unknown'}); continuing goal audit.`);
+            pendingVerifyFailure = { output: verified.output, exitCode: verified.exitCode };
+          } else {
+            ctx.addMessage('system', `✓ Goal completed in ${completedRounds} round${completedRounds === 1 ? '' : 's'}.`);
+            outcome = 'completed';
+            break;
+          }
+        }
+
+        if (i + 1 < maxRounds && delayMs > 0) {
+          await cancellableDelay(delayMs, ctx.signal);
+        }
+      } catch (error) {
+        if (ctx.signal?.aborted || ctx.loopCancelledRef.current || isCancellation(error)) {
+          ctx.addMessage('system', 'Goal cancelled by user.');
+          outcome = 'cancelled';
+          break;
+        }
+        if (await handleRecoverableWait(error, messageCountBeforeRound) === 'retry') {
+          pendingVerifyFailure = savedVerifyFailure;
+          i -= 1;
+          continue;
+        }
+        if (outcome === 'running') {
+          errorSummary = error instanceof Error ? error.message : String(error);
+          ctx.addMessage('error', `Goal error: ${errorSummary}`);
+          outcome = 'error';
+        }
+        break;
+      }
+    }
+
+    if (outcome === 'running') {
+      ctx.addMessage('system', `[!] Goal stopped after ${completedRounds} round${completedRounds === 1 ? '' : 's'} without reaching completion.`);
+    }
+  } finally {
+    if (goalRunId) {
+      const finalStatus = outcome === 'completed'
+        ? 'completed'
+        : outcome === 'cancelled'
+          ? 'cancelled'
+          : outcome === 'error'
+            ? 'failed'
+            : 'stopped';
+      ctx.ledger?.finishRun(goalRunId, finalStatus, {
+        errorSummary: errorSummary
+          || (finalStatus === 'cancelled' ? 'Stopped by user' : undefined)
+          || (finalStatus === 'stopped' ? `Stopped after ${completedRounds} rounds without completion` : undefined),
       });
     }
     ctx.setLoopActive(false);
