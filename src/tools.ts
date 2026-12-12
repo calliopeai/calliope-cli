@@ -1191,7 +1191,20 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       } catch {
         try { proc.kill('SIGTERM'); } catch { /* already dead */ }
       }
-      reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands)`));
+      const killTimer = setTimeout(() => {
+        try {
+          if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGKILL');
+          else proc.kill('SIGKILL');
+        } catch { /* already dead */ }
+      }, 2000);
+      killTimer.unref?.();
+      const partialOut = stdoutBuf.render().slice(-4000);
+      const partialErr = stderrBuf.render().slice(-2000);
+      const partialParts: string[] = [];
+      if (partialOut.trim()) partialParts.push(`Partial stdout (tail):\n${partialOut}`);
+      if (partialErr.trim()) partialParts.push(`Partial stderr (tail):\n${partialErr}`);
+      const partialSuffix = partialParts.length ? `\n\n${partialParts.join('\n\n')}` : '';
+      reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands)${partialSuffix}`));
     }, timeout);
 
     proc.on('close', async (code) => {
@@ -1315,8 +1328,16 @@ async function readFile(
   // the full content follows once — no preview/footer, those duplicated the
   // first 20 lines on every read and cost ~20% extra tokens on short files.
   const header = `[file: ${filePath} \u2014 ${totalLines} line${totalLines !== 1 ? 's' : ''}]\n${'─'.repeat(40)}`;
-
   const footer = appendAnchorHash ? anchorHashFooter(computeAnchorHash(content)) : '';
+
+  const MAX_FULL_READ_CHARS = 80_000;
+  if (content.length > MAX_FULL_READ_CHARS) {
+    const head = content.slice(0, 30_000);
+    const tail = content.slice(-15_000);
+    const omitted = content.length - head.length - tail.length;
+    return `${header}\n${head}\n\n[... ${omitted} chars omitted from ${totalLines}-line file; pass start_line and end_line to read specific sections ...]\n\n${tail}${footer}`;
+  }
+
   return `${header}\n${content}${footer}`;
 }
 
@@ -1876,12 +1897,47 @@ async function editFile(
     return `${header}\n${diffParts.join('\n')}`;
   };
 
+  const findOccurrenceLines = (text: string, needle: string): number[] => {
+    if (!needle) return [];
+    const lines: number[] = [];
+    let pos = 0;
+    while ((pos = text.indexOf(needle, pos)) !== -1) {
+      let lineNo = 1;
+      for (let i = 0; i < pos; i++) {
+        if (text.charCodeAt(i) === 10) lineNo++;
+      }
+      lines.push(lineNo);
+      pos += needle.length;
+      if (lines.length >= 10) break;
+    }
+    return lines;
+  };
+
+  const diagnoseNotFound = (text: string, needle: string): string => {
+    const firstNonEmpty = needle.split('\n').map(l => l.trim()).find(l => l.length > 0);
+    if (!firstNonEmpty) return '';
+    const fileLines = text.split('\n');
+    const matches: string[] = [];
+    for (let i = 0; i < fileLines.length; i++) {
+      if (fileLines[i]!.trim().includes(firstNonEmpty)) {
+        const start = Math.max(0, i - 1);
+        const end = Math.min(fileLines.length, i + 2);
+        const snippet = fileLines.slice(start, end).map((l, idx) => `  ${start + idx + 1}: ${l}`).join('\n');
+        matches.push(snippet);
+        if (matches.length >= 2) break;
+      }
+    }
+    if (matches.length === 0) return '';
+    return `\nClosest matching lines in ${filePath} (check indentation/whitespace or re-read):\n${matches.join('\n  ---\n')}`;
+  };
+
   if (replaceAll) {
-    const updated = content.replaceAll(oldString, newString);
     const count = (content.split(oldString).length - 1);
     if (count === 0) {
-      throw new Error(`old_string not found in file: ${absPath}`);
+      throw new Error(`old_string not found in file: ${absPath}${diagnoseNotFound(content, oldString)}`);
     }
+    // Callback form avoids JS String.prototype.replace interpreting $&, $1, $$ in newString.
+    const updated = content.replaceAll(oldString, () => newString);
     await writeUpdated(updated);
     return buildEditDiff(oldString, newString, filePath, count);
   }
@@ -1889,15 +1945,18 @@ async function editFile(
   // Count occurrences
   const occurrences = content.split(oldString).length - 1;
   if (occurrences === 0) {
-    throw new Error(`old_string not found in file: ${absPath}`);
+    throw new Error(`old_string not found in file: ${absPath}${diagnoseNotFound(content, oldString)}`);
   }
   if (occurrences > 1) {
+    const matchLines = findOccurrenceLines(content, oldString);
+    const lineNote = matchLines.length ? ` (at lines ${matchLines.join(', ')})` : '';
     throw new Error(
-      `old_string matches ${occurrences} occurrences — use replace_all: true or make it more specific`,
+      `old_string matches ${occurrences} occurrences${lineNote} — use replace_all: true or make it more specific`,
     );
   }
 
-  const updated = content.replace(oldString, newString);
+  // Callback form avoids JS String.prototype.replace interpreting $&, $1, $$ in newString.
+  const updated = content.replace(oldString, () => newString);
   await writeUpdated(updated);
   return buildEditDiff(oldString, newString, filePath, 1);
 }

@@ -118,4 +118,68 @@ describe('harness pass-rate upgrades', () => {
     expect(prompt).toContain('timeout_ms');
     expect(prompt).toContain('edge cases');
   });
+
+  it('preserves literal $&, $1, $$ replacement patterns in edit_file', async () => {
+    const scriptPath = path.join(tmpDir, 'script.sh');
+    fs.writeFileSync(scriptPath, 'echo PLACEHOLDER\n');
+    const res = await executeTool(
+      {
+        id: 'call-dollar',
+        name: 'edit_file',
+        arguments: {
+          path: 'script.sh',
+          old_string: 'PLACEHOLDER',
+          new_string: '"$1" "$$" "$&" "$`"',
+        },
+      },
+      tmpDir,
+    );
+    expect(res.isError).toBeFalsy();
+    expect(fs.readFileSync(scriptPath, 'utf-8')).toBe('echo "$1" "$$" "$&" "$`"\n');
+  });
+
+  it('reports occurrence line numbers and closest lines on edit_file mismatch', async () => {
+    const filePath = path.join(tmpDir, 'multi.txt');
+    fs.writeFileSync(filePath, 'alpha\n  beta target\ngamma\n  beta target\n');
+
+    const dup = await executeTool(
+      {
+        id: 'call-dup',
+        name: 'edit_file',
+        arguments: { path: 'multi.txt', old_string: 'beta target', new_string: 'replaced' },
+      },
+      tmpDir,
+    );
+    expect(dup.isError).toBe(true);
+    expect(dup.result).toContain('at lines 2, 4');
+
+    const miss = await executeTool(
+      {
+        id: 'call-miss',
+        name: 'edit_file',
+        arguments: { path: 'multi.txt', old_string: '    beta target\nnonexistent', new_string: 'x' },
+      },
+      tmpDir,
+    );
+    expect(miss.isError).toBe(true);
+    expect(miss.result).toContain('Closest matching lines');
+    expect(miss.result).toContain('2:   beta target');
+  });
+
+  it('truncates huge unsliced read_file responses to head and tail with line-slice guidance', async () => {
+    const bigPath = path.join(tmpDir, 'huge.log');
+    fs.writeFileSync(bigPath, `START_LOG\n${'A'.repeat(100_000)}\nEND_LOG\n`);
+    const res = await executeTool(
+      {
+        id: 'call-huge-read',
+        name: 'read_file',
+        arguments: { path: 'huge.log' },
+      },
+      tmpDir,
+    );
+    expect(res.isError).toBeFalsy();
+    expect(res.result).toContain('START_LOG');
+    expect(res.result).toContain('END_LOG');
+    expect(res.result).toContain('start_line and end_line');
+  });
 });
