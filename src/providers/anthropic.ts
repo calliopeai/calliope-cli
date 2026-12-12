@@ -88,7 +88,9 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
         content: [{
           type: 'tool_result' as const,
           tool_use_id: m.toolCallId || '',
-          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          content: typeof m.content === 'string'
+            ? m.content
+            : toAnthropicContent(m.content) as Anthropic.ToolResultBlockParam['content'],
         }],
       };
     }
@@ -278,10 +280,30 @@ export async function chatAnthropic(
         usage: limits?.bounded && (!inputUsageSeen || !outputUsageSeen) ? undefined : { inputTokens, outputTokens },
       };
     };
+    const idleTimeoutMs = (() => {
+      const raw = Number(process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS);
+      return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
+    })();
+    const idleController = new AbortController();
+    let idleTimedOut = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const armIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idleTimedOut = true;
+        idleController.abort();
+      }, idleTimeoutMs);
+    };
+    const streamSignal = signal
+      ? AbortSignal.any([signal, idleController.signal])
+      : idleController.signal;
+
     try {
-      const stream = await client.messages.stream(request, signal ? { signal } : undefined);
+      armIdleTimer();
+      const stream = await client.messages.stream(request, { signal: streamSignal });
 
       for await (const event of stream) {
+        armIdleTimer();
         if(limits?.retainCompletedResponse){
           if(completed)throw new StreamProtocolError('Anthropic data followed terminal proof; its reservation remains charged.');
           if(event.type==='message_start'){
@@ -366,10 +388,15 @@ export async function chatAnthropic(
         }
       }
 
+      if (idleTimer) clearTimeout(idleTimer);
       if (limits?.retainCompletedResponse && !completed) throw new StreamProtocolError('Anthropic stream ended without terminal proof; its reservation remains charged.');
       framing?.assertBoundary();
       return normalized();
     } catch (streamError) {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (idleTimedOut && !signal?.aborted) {
+        throw new Error(`Anthropic stream stalled with no events for ${Math.round(idleTimeoutMs / 1000)}s (timeout)`);
+      }
       if (limits?.retainCompletedResponse && streamError instanceof StreamProtocolError) throw streamError;
       if (limits?.retainCompletedResponse) framing?.assertInterruptionBoundary();
       if (limits?.retainCompletedResponse && completed) interruptCompletedResponse(normalized(), streamError);

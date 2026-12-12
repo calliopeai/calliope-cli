@@ -19,7 +19,7 @@ import { StreamProtocolError } from '../errors.js';
 import { isCancellation, throwIfCancelled } from '../cancellation.js';
 import * as config from '../config.js';
 import type { Message, Tool, LLMResponse, ToolCall, TextContent, MessageContent } from '../types.js';
-import { normalizeFinishReason, calculateMaxTokens, debugLog, type StreamCallback, type AdapterLimits } from './types.js';
+import { normalizeFinishReason, getTextContent, calculateMaxTokens, debugLog, type StreamCallback, type AdapterLimits } from './types.js';
 
 // ============================================================================
 // Shared OpenAI Format Converters (also used by compat provider)
@@ -57,7 +57,7 @@ export function toOpenAIMessages(messages: Message[]) {
       return {
         role: 'tool' as const,
         tool_call_id: m.toolCallId || '',
-        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+        content: typeof m.content === 'string' ? m.content : getTextContent(m.content),
       };
     }
 
@@ -261,11 +261,16 @@ export function toResponsesInput(messages: Message[]): ResponsesInputItem[] {
         content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
       });
     } else if (m.role === 'tool') {
-      // Tool results become function_call_output items
+      // Tool results become function_call_output items (supporting multimodal blocks in Responses API)
+      const output = typeof m.content === 'string'
+        ? m.content
+        : m.content.map(b => b.type === 'text'
+          ? { type: 'input_text' as const, text: b.text }
+          : { type: 'input_image' as const, image_url: `data:${b.mediaType};base64,${b.data}`, detail: 'auto' as const });
       input.push({
         type: 'function_call_output' as const,
         call_id: m.toolCallId || '',
-        output: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+        output: output as unknown as string,
       });
     } else if (m.role === 'assistant') {
       // Assistant messages with tool calls

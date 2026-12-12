@@ -28,7 +28,7 @@ import { computeAnchorHash, anchorHashFooter } from './local-model.js';
 export const TOOLS: Tool[] = [
   {
     name: 'shell',
-    description: 'Execute a shell command and return the output. Use for running programs, git commands, file operations, etc.',
+    description: 'Execute a shell command and return the output. Use for running programs, builds, tests, git commands, file operations, etc. Pass timeout_ms (up to 600000) for long-running builds or test suites.',
     parameters: {
       type: 'object',
       properties: {
@@ -36,19 +36,31 @@ export const TOOLS: Tool[] = [
           type: 'string',
           description: 'The shell command to execute',
         },
+        timeout_ms: {
+          type: 'number',
+          description: 'Optional timeout in milliseconds (default 120000, max 600000). Use higher values for builds, installs, or slow tests instead of polling with sleep.',
+        },
       },
       required: ['command'],
     },
   },
   {
     name: 'read_file',
-    description: 'Read the contents of a file',
+    description: 'Read the contents of a text file or image (png, jpg, jpeg, gif, webp). For large text files, pass optional start_line and end_line (1-based).',
     parameters: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
           description: 'The path to the file to read',
+        },
+        start_line: {
+          type: 'number',
+          description: 'Optional 1-based start line for reading a slice of a text file',
+        },
+        end_line: {
+          type: 'number',
+          description: 'Optional 1-based inclusive end line for reading a slice of a text file',
         },
       },
       required: ['path'],
@@ -458,7 +470,7 @@ export function checkToolBoundary(call: ToolCall, cwd: string): { layer: 'scope'
 export async function executeTool(
   toolCall: ToolCall,
   cwd: string,
-  timeout = 60000,
+  timeout = 120000,
   onOutput?: (chunk: string) => void,
   options?: ExecuteToolOptions
 ): Promise<ToolResult> {
@@ -531,7 +543,10 @@ export async function executeTool(
         if (typeof args.command !== 'string') {
           return { toolCallId: id, result: 'Error: command must be a string', isError: true };
         }
-        result = await executeShell(args.command, cwd, timeout, onOutput, signal);
+        const requestedTimeout = typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms) && args.timeout_ms > 0
+          ? Math.min(Math.max(Math.round(args.timeout_ms), 1000), 600_000)
+          : timeout;
+        result = await executeShell(args.command, cwd, requestedTimeout, onOutput, signal);
         break;
       }
 
@@ -539,7 +554,21 @@ export async function executeTool(
         if (typeof args.path !== 'string') {
           return { toolCallId: id, result: 'Error: path must be a string', isError: true };
         }
-        result = await readFile(args.path, cwd, options?.appendAnchorHash === true, options?.fs);
+        const imageMediaType = getImageMediaType(args.path);
+        if (imageMediaType && !options?.fs?.readTextFile) {
+          const imagePayload = readImageFile(args.path, cwd, imageMediaType);
+          return {
+            toolCallId: id,
+            result: imagePayload.summary,
+            content: [
+              { type: 'text', text: imagePayload.summary },
+              { type: 'image', mediaType: imageMediaType, data: imagePayload.base64 },
+            ],
+          };
+        }
+        const startLine = typeof args.start_line === 'number' && Number.isFinite(args.start_line) ? Math.floor(args.start_line) : undefined;
+        const endLine = typeof args.end_line === 'number' && Number.isFinite(args.end_line) ? Math.floor(args.end_line) : undefined;
+        result = await readFile(args.path, cwd, options?.appendAnchorHash === true, options?.fs, startLine, endLine);
         break;
       }
 
@@ -1022,6 +1051,18 @@ function validateShellPaths(command: string, cwd: string): string | null {
 /**
  * Execute a shell command
  */
+function truncateShellOutput(text: string, maxHead = 8_000, maxTail = 20_000): { text: string; truncated: boolean } {
+  const maxTotal = maxHead + maxTail;
+  if (text.length <= maxTotal) return { text, truncated: false };
+  const head = text.slice(0, maxHead);
+  const tail = text.slice(-maxTail);
+  const omitted = text.length - maxHead - maxTail;
+  return {
+    text: `${head}\n\n[... ${omitted} chars omitted; showing first ${head.length} and last ${tail.length} chars ...]\n\n${tail}`,
+    truncated: true,
+  };
+}
+
 async function executeShell(command: string, cwd: string, timeout: number, onOutput?: (chunk: string) => void, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal);
   // Check against blocked command patterns using normalized matching (#60)
@@ -1069,7 +1110,12 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     });
 
     // Shell tool output is transparent — same format as unsandboxed execution
-    let output = result.stdout + (result.stderr ? `\nstderr: ${result.stderr}` : '');
+    const rawOutput = result.stdout + (result.stderr ? `\nstderr: ${result.stderr}` : '');
+    const bounded = truncateShellOutput(rawOutput);
+    let output = bounded.text;
+    if (bounded.truncated) {
+      output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
+    }
 
     if (result.exitCode !== 0) {
       return `Exit code ${result.exitCode}\n${output}`;
@@ -1078,7 +1124,41 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
   }
 
   // Fallback: unsandboxed execution
-  const MAX_OUTPUT_SIZE = 50000; // 50K chars max output
+  // Keep head + tail when output is large so failure tracebacks at the end are
+  // never lost while preventing huge compiler logs from bloating context.
+  const MAX_HEAD_CHARS = 8_000;
+  const MAX_TAIL_CHARS = 20_000;
+  const MAX_OUTPUT_SIZE = MAX_HEAD_CHARS + MAX_TAIL_CHARS;
+
+  const makeBoundedBuffer = () => {
+    let head = '';
+    let tail = '';
+    let totalChars = 0;
+    let truncated = false;
+    return {
+      append(chunk: string) {
+        totalChars += chunk.length;
+        if (!truncated) {
+          if (head.length + chunk.length <= MAX_OUTPUT_SIZE) {
+            head += chunk;
+            return;
+          }
+          const combined = head + chunk;
+          head = combined.slice(0, MAX_HEAD_CHARS);
+          tail = combined.slice(-MAX_TAIL_CHARS);
+          truncated = true;
+        } else {
+          tail = (tail + chunk).slice(-MAX_TAIL_CHARS);
+        }
+      },
+      render() {
+        if (!truncated) return head;
+        const omitted = Math.max(0, totalChars - head.length - tail.length);
+        return `${head}\n\n[... ${omitted} chars omitted; showing first ${head.length} and last ${tail.length} chars ...]\n\n${tail}`;
+      },
+      isTruncated() { return truncated; },
+    };
+  };
 
   return new Promise((resolve, reject) => {
     const proc = spawn('bash', ['-c', command], {
@@ -1089,33 +1169,19 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     });
 
     const stopped = bindProcessCancellation(proc, signal);
-    let stdout = '';
-    let stderr = '';
-    let stdoutTruncated = false;
-    let stderrTruncated = false;
+    const stdoutBuf = makeBoundedBuffer();
+    const stderrBuf = makeBoundedBuffer();
 
     proc.stdout.on('data', (data) => {
       const chunk = data.toString();
       if (onOutput) onOutput(chunk);
-      if (!stdoutTruncated) {
-        stdout += chunk;
-        if (stdout.length > MAX_OUTPUT_SIZE) {
-          stdout = stdout.slice(0, MAX_OUTPUT_SIZE);
-          stdoutTruncated = true;
-        }
-      }
+      stdoutBuf.append(chunk);
     });
 
     proc.stderr.on('data', (data) => {
       const chunk = data.toString();
       if (onOutput) onOutput(chunk);
-      if (!stderrTruncated) {
-        stderr += chunk;
-        if (stderr.length > MAX_OUTPUT_SIZE) {
-          stderr = stderr.slice(0, MAX_OUTPUT_SIZE);
-          stderrTruncated = true;
-        }
-      }
+      stderrBuf.append(chunk);
     });
 
     const timer = setTimeout(() => {
@@ -1125,16 +1191,18 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       } catch {
         try { proc.kill('SIGTERM'); } catch { /* already dead */ }
       }
-      reject(new Error('Command timed out'));
+      reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands)`));
     }, timeout);
 
     proc.on('close', async (code) => {
       clearTimeout(timer);
       await stopped;
+      const stdout = stdoutBuf.render();
+      const stderr = stderrBuf.render();
       let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
 
-      if (stdoutTruncated || stderrTruncated) {
-        output += '\n\n[Output truncated at 50K chars. Use head/tail/grep to filter.]';
+      if (stdoutBuf.isTruncated() || stderrBuf.isTruncated()) {
+        output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
       }
 
       if (code !== 0) {
@@ -1158,7 +1226,54 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
  * is appended so the model can echo it back on a subsequent anchored edit_file
  * (stale-view protection, feature 4).
  */
-async function readFile(filePath: string, cwd: string, appendAnchorHash = false, fsDelegate?: FsDelegate): Promise<string> {
+type SupportedImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+const IMAGE_EXT_TO_MEDIA: Record<string, SupportedImageMediaType> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+};
+
+const MAX_IMAGE_READ_BYTES = 5 * 1024 * 1024;
+
+function getImageMediaType(filePath: string): SupportedImageMediaType | undefined {
+  return IMAGE_EXT_TO_MEDIA[path.extname(filePath).toLowerCase()];
+}
+
+function readImageFile(
+  filePath: string,
+  cwd: string,
+  mediaType: SupportedImageMediaType,
+): { summary: string; base64: string } {
+  const absPath = validatePath(filePath, cwd);
+  if (!fs.existsSync(absPath)) {
+    throw new Error(`File not found: ${absPath}`);
+  }
+  const stats = fs.statSync(absPath);
+  if (stats.isDirectory()) {
+    throw new Error(`Path is a directory: ${absPath}`);
+  }
+  if (stats.size > MAX_IMAGE_READ_BYTES) {
+    throw new Error(`Image file too large (${Math.round(stats.size / 1024)}KB). Max 5MB.`);
+  }
+  const base64 = fs.readFileSync(absPath).toString('base64');
+  const kb = Math.max(1, Math.round(stats.size / 1024));
+  return {
+    summary: `[image: ${filePath} (${mediaType}, ${kb}KB)]`,
+    base64,
+  };
+}
+
+async function readFile(
+  filePath: string,
+  cwd: string,
+  appendAnchorHash = false,
+  fsDelegate?: FsDelegate,
+  startLine?: number,
+  endLine?: number,
+): Promise<string> {
   const absPath = validatePath(filePath, cwd);
 
   let content: string;
@@ -1185,10 +1300,20 @@ async function readFile(filePath: string, cwd: string, appendAnchorHash = false,
     content = fs.readFileSync(absPath, 'utf-8');
   }
 
+  const lines = content.split('\n');
+  const totalLines = lines.length;
+  if (startLine !== undefined || endLine !== undefined) {
+    const from = Math.max(1, startLine ?? 1);
+    const to = Math.min(totalLines, endLine ?? totalLines);
+    const sliced = from <= to ? lines.slice(from - 1, to).join('\n') : '';
+    const header = `[file: ${filePath} — lines ${from}-${to} of ${totalLines}]\n${'─'.repeat(40)}`;
+    const footer = appendAnchorHash ? anchorHashFooter(computeAnchorHash(content)) : '';
+    return `${header}\n${sliced}${footer}`;
+  }
+
   // Inline file preview header (#119). The header carries the line count;
   // the full content follows once — no preview/footer, those duplicated the
   // first 20 lines on every read and cost ~20% extra tokens on short files.
-  const totalLines = content.split('\n').length;
   const header = `[file: ${filePath} \u2014 ${totalLines} line${totalLines !== 1 ? 's' : ''}]\n${'─'.repeat(40)}`;
 
   const footer = appendAnchorHash ? anchorHashFooter(computeAnchorHash(content)) : '';
