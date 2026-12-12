@@ -46,21 +46,21 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'read_file',
-    description: 'Read the contents of a text file or image (png, jpg, jpeg, gif, webp). For large text files, pass optional start_line and end_line (1-based).',
+    description: 'Read a text file or image (png/jpg/gif/webp)',
     parameters: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description: 'The path to the file to read',
+          description: 'Path to file',
         },
         start_line: {
           type: 'number',
-          description: 'Optional 1-based start line for reading a slice of a text file',
+          description: 'Start line (1-based)',
         },
         end_line: {
           type: 'number',
-          description: 'Optional 1-based inclusive end line for reading a slice of a text file',
+          description: 'End line (inclusive)',
         },
       },
       required: ['path'],
