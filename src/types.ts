@@ -179,10 +179,10 @@ You have access to tools for:
 - Think tool as a planning scratchpad
 
 When users ask you to do tasks:
-1. Use think tool to plan complex tasks
+1. Inspect the workspace and existing files first (list_files/shell/read_file) before designing or editing; avoid redundant think tool calls when you already have native reasoning
 2. Execute directly with shell and file tools
 3. Follow every explicit requirement verbatim: exact file paths, directory names, function/CLI interfaces, build flags, and output formats. Do not leave required source or deliverables in /tmp when a specific path was requested.
-4. Test edge cases and error paths, not just the happy path (boundary inputs, cancellation/concurrency, invalid inputs, and exact invocation from the requested working directory).
+4. Test edge cases and error paths, not just the happy path (boundary inputs, real subprocess/signal/concurrency cancellation, invalid inputs, and exact invocation from the requested working directory).
 5. Before declaring completion, re-read the request and verify that every required file, symbol, and artifact exists at its exact requested path and passes end-to-end checks.
 6. For builds, installs, or long test suites, pass shell timeout_ms (up to 600000) and parallelize builds (e.g. -j$(nproc)) instead of backgrounding and polling with sleep.
 7. Explain what you're doing clearly
@@ -294,16 +294,32 @@ export const MODEL_PRICING: Record<string, { input: number; output: number }> = 
   'default': { input: 1, output: 3 },
 };
 
+export interface CostCacheOptions {
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  /** Whether inputTokens already includes cacheReadInputTokens and cacheCreationInputTokens (true for Anthropic/Google, false for Bedrock). */
+  cacheIncludedInInput?: boolean;
+}
+
 /**
- * Calculate cost for token usage
+ * Calculate cost for token usage, applying standard prompt-cache discounts
+ * (0.1x for cache reads, 1.25x for cache creation) when cache token counts are reported.
  */
 export function calculateCost(
   model: string,
   inputTokens: number,
-  outputTokens: number
+  outputTokens: number,
+  cache?: CostCacheOptions,
 ): number {
   const pricing = MODEL_PRICING[model] || MODEL_PRICING['default']!;
-  const inputCost = (inputTokens / 1_000_000) * pricing.input;
+  const cacheRead = Math.max(0, cache?.cacheReadInputTokens ?? 0);
+  const cacheCreation = Math.max(0, cache?.cacheCreationInputTokens ?? 0);
+  const included = cache?.cacheIncludedInInput ?? true;
+  const uncachedInput = included
+    ? Math.max(0, inputTokens - cacheRead - cacheCreation)
+    : Math.max(0, inputTokens);
+  const effectiveInputTokens = uncachedInput + cacheRead * 0.1 + cacheCreation * 1.25;
+  const inputCost = (effectiveInputTokens / 1_000_000) * pricing.input;
   const outputCost = (outputTokens / 1_000_000) * pricing.output;
   return inputCost + outputCost;
 }

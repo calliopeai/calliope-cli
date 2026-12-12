@@ -563,11 +563,24 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     const admittedPrices = attemptBudget?.billingRates;
     const prices = admittedPrices ?? input.route?.price;
     const costSource = response.billing === 'subscription' ? 'subscription' : admittedPrices ? 'admission' : paidFallback ? 'fallback' : prices?.input !== undefined && prices.output !== undefined ? 'discovery' : 'fallback';
+    const cacheRead = response.usage?.cacheReadInputTokens ?? 0;
+    const cacheCreation = response.usage?.cacheCreationInputTokens ?? 0;
+    const cacheIncludedInInput = input.provider !== 'bedrock';
+    const effectiveDiscoveryInput = response.usage
+      ? (cacheIncludedInInput
+          ? Math.max(0, response.usage.inputTokens - cacheRead - cacheCreation)
+          : Math.max(0, response.usage.inputTokens))
+        + cacheRead * 0.1 + cacheCreation * 1.25
+      : 0;
     const cost = response.billing === 'subscription' ? 0 : response.usage ? admittedPrices
       ? requestCostNanos(response.usage.inputTokens, response.usage.outputTokens, admittedPrices.input, admittedPrices.output) / 1e9
       : prices?.input !== undefined && prices.output !== undefined
-      ? response.usage.inputTokens / 1000000 * prices!.input! + response.usage.outputTokens / 1000000 * prices!.output!
-      : calculateCost(input.model, response.usage.inputTokens, response.usage.outputTokens) : 0;
+      ? effectiveDiscoveryInput / 1000000 * prices!.input! + response.usage.outputTokens / 1000000 * prices!.output!
+      : calculateCost(input.model, response.usage.inputTokens, response.usage.outputTokens, {
+          cacheReadInputTokens: cacheRead,
+          cacheCreationInputTokens: cacheCreation,
+          cacheIncludedInInput,
+        }) : 0;
     totals.inputTokens += response.usage?.inputTokens ?? 0;
     totals.outputTokens += response.usage?.outputTokens ?? 0;
     totals.cost += cost;
