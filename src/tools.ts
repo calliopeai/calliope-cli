@@ -17,6 +17,7 @@ import type { Tool, ToolCall, ToolResult } from './types.js';
 import * as sandbox from './sandbox/index.js';
 import { scopeManager, validatePath as scopeValidatePath, isInScope, getScopeSummary } from './scope.js';
 import { getPluginTools, isPluginTool, executePluginTool } from './plugins.js';
+import { getHeadlessMcpTools, isHeadlessMcpTool, executeHeadlessMcpTool } from './ide-mcp-bridge.js';
 import config from './config.js';
 import { generateDiff as generateFileDiff } from './diff.js';
 import { fleetActive, fleetMirrorToolCall } from './fleet.js';
@@ -379,7 +380,8 @@ export const TOOLS: Tool[] = [
  */
 export function getTools(): Tool[] {
   const pluginTools = getPluginTools();
-  return [...TOOLS, ...pluginTools];
+  const mcpTools = getHeadlessMcpTools();
+  return [...TOOLS, ...pluginTools, ...mcpTools];
 }
 
 /**
@@ -546,6 +548,10 @@ export async function executeTool(
   // Handle plugin tools
   if (isPluginTool(name)) {
     return cancellable(executePluginTool(toolCall, cwd), signal);
+  }
+  // Handle IDE host & user HTTP MCP tools
+  if (isHeadlessMcpTool(name)) {
+    return cancellable(executeHeadlessMcpTool(toolCall, signal, timeout), signal);
   }
 
   try {

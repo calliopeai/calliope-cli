@@ -25,6 +25,7 @@ import * as config from './config.js';
 import { selectProvider, ProviderUnavailableError } from './providers/index.js';
 import { supportsAdaptiveThinking } from './providers/anthropic.js';
 import { getTools } from './tools.js';
+import { initHeadlessMcpBridge } from './ide-mcp-bridge.js';
 import { DEFAULT_MODELS } from './types.js';
 import { getSystemPromptForProvider } from './local-model.js';
 import * as memory from './memory.js';
@@ -529,6 +530,11 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
   emit({ type: 'status', timestamp: now(), data: { message: `Session: ${sessionId}`, sessionId } }, outputMode);
   const runlog = RunLog.open(sessionId);
   if (runlog.enabled) emit({ type: 'status', timestamp: now(), data: { message: `Run log: ${runlog.filePath}` } }, outputMode);
+  if (!options.toolRuntime) {
+    await initHeadlessMcpBridge(cwd, {
+      reservedToolNames: new Set(getTools().map((t) => t.name)),
+    });
+  }
   try {
     const result = await runTurn({
       ...(recovery ? { recovery } : {}),

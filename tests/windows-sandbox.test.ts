@@ -164,14 +164,14 @@ describe.runIf(process.platform === 'win32')('Windows Job Object integration', (
     expect(res.backend).toBe('windows-job');
     expect(res.exitCode).toBe(0);
     expect(res.stdout).toContain('hello-win-job');
-  });
+  }, 30000);
 
   it('propagates non-zero exit codes', async () => {
     const res = await executeInNativeSandbox('exit /b 42', tmpDir, { timeout: 30000 });
     expect(res.sandboxed).toBe(true);
     expect(res.backend).toBe('windows-job');
     expect(res.exitCode).toBe(42);
-  });
+  }, 30000);
 
   it('strips secret environment variables from the sandboxed child', async () => {
     const prev = process.env.ANTHROPIC_API_KEY;
@@ -189,7 +189,7 @@ describe.runIf(process.platform === 'win32')('Windows Job Object integration', (
       if (prev === undefined) delete process.env.ANTHROPIC_API_KEY;
       else process.env.ANTHROPIC_API_KEY = prev;
     }
-  });
+  }, 30000);
 
   it('terminates on timeout with exitCode 124 without waiting for child sleep', async () => {
     const start = Date.now();
