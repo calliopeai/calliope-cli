@@ -50,7 +50,7 @@ function toAnthropicContent(content: MessageContent): Anthropic.MessageParam['co
  * the dated -20250514 ids, Claude 3.x) do not, so we omit the parameter for
  * them to avoid a 400.
  */
-function supportsAdaptiveThinking(model: string): boolean {
+export function supportsAdaptiveThinking(model: string): boolean {
   const discovered = getDiscoveredModels('anthropic')?.find(m => m.id === model || m.aliases?.includes(model));
   if (discovered?.capabilities?.adaptiveThinking !== undefined) return discovered.capabilities.adaptiveThinking;
   const m = model.toLowerCase();

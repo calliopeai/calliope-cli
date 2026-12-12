@@ -10,6 +10,7 @@ import { createSession, saveSessionConversation } from './storage.js';
 import { cancellationError, isCancellation, throwIfCancelled } from './cancellation.js';
 import * as config from './config.js';
 import { selectProvider, ProviderUnavailableError } from './providers/index.js';
+import { supportsAdaptiveThinking } from './providers/anthropic.js';
 import { getTools } from './tools.js';
 import { DEFAULT_MODELS, type LLMProvider, type Message } from './types.js';
 import { getSystemPromptForProvider } from './local-model.js';
@@ -315,7 +316,7 @@ export async function runHeadlessGoal(
               emit({ type: 'message', timestamp: isoNow(), data: { role: 'assistant', content: response.content } }, outputMode);
             }
           },
-          ...(resolvedProvider === 'anthropic' ? { onToken: () => {} } : {}),
+          ...(resolvedProvider === 'anthropic' && supportsAdaptiveThinking(resolvedModel || DEFAULT_MODELS.anthropic) ? { onToken: () => {} } : {}),
           onToolStart: call => emit({ type: 'tool_call', timestamp: isoNow(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
           onToolResult: (call, toolResult) => emit({ type: 'tool_result', timestamp: isoNow(), data: { toolCallId: call.id, name: call.name, result: toolResult.result, isError: !!toolResult.isError } }, outputMode),
           onWarning: message => emit({ type: 'status', timestamp: isoNow(), data: { message } }, outputMode),

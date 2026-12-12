@@ -22,6 +22,7 @@ import { cancellationError, isCancellation, throwIfCancelled } from './cancellat
 import { createHash } from 'node:crypto';
 import * as config from './config.js';
 import { selectProvider, ProviderUnavailableError } from './providers/index.js';
+import { supportsAdaptiveThinking } from './providers/anthropic.js';
 import { getTools } from './tools.js';
 import { DEFAULT_MODELS } from './types.js';
 import { getSystemPromptForProvider } from './local-model.js';
@@ -610,9 +611,9 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       onResponse: response => {
         if (!response.toolCalls?.length) emit({ type: 'message', timestamp: now(), data: { role: 'assistant', content: response.content } }, outputMode);
       },
-      // Stream internally on Anthropic so headless runs get full model output limits
-      // (instead of the 8,192 non-streaming cap that starves adaptive thinking).
-      ...(resolvedProvider === 'anthropic' ? { onToken: () => {} } : {}),
+      // Stream internally on Anthropic adaptive-thinking models so headless runs get
+      // full model output limits instead of the 8,192 non-streaming cap.
+      ...(resolvedProvider === 'anthropic' && supportsAdaptiveThinking(model || DEFAULT_MODELS.anthropic) ? { onToken: () => {} } : {}),
       onToolStart: call => emit({ type: 'tool_call', timestamp: now(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
       onToolResult: (call, toolResult) => emit({ type: 'tool_result', timestamp: now(), data: { toolCallId: call.id, name: call.name, result: toolResult.result, isError: !!toolResult.isError } }, outputMode),
       onToolRetry: (_call, attempt, toolResult) => { process.stderr.write(`[retry ${attempt}/${maxRetries}] tool failed: ${toolResult.result}\n`); },
