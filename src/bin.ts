@@ -531,10 +531,15 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
 
   if (useHeadless) {
     // Use headless renderer (no-TTY, JSON/text output)
-    const { runHeadless, parseHeadlessCaps, parseHeadlessEffort } = await import('./headless.js');
+    const { runHeadless, parseHeadlessCaps, parseHeadlessEffort, parseHeadlessResume } = await import('./headless.js');
     let caps: ReturnType<typeof parseHeadlessCaps>;
     let reasoningEffort: ReturnType<typeof parseHeadlessEffort>;
-    try { caps = parseHeadlessCaps(parsed.args); reasoningEffort = parseHeadlessEffort(parsed.args); }
+    let resumeSessionId: ReturnType<typeof parseHeadlessResume>;
+    try {
+      caps = parseHeadlessCaps(parsed.args);
+      reasoningEffort = parseHeadlessEffort(parsed.args);
+      resumeSessionId = parseHeadlessResume(parsed.args);
+    }
     catch (error) {
       const message = (error as Error).message;
       if (args.includes('--json')) console.log(JSON.stringify({ type: 'error', timestamp: new Date().toISOString(), data: { message } }));
@@ -544,7 +549,7 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
     // Extract prompt from remaining args (non-flag args, skip flag values)
     const prompt = [...parsed.args.filter((a, i) => {
       if (a.startsWith('-')) return false;
-      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', '--otel-endpoint', '--metrics-port', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
+      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', '--resume', '--otel-endpoint', '--metrics-port', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
       return true;
     }), ...parsed.literal].join(' ');
     const { parseDelegatedExecutionOptions } = await import('./execution/delegated.js');
@@ -562,6 +567,7 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
       ...(options.confirmCritical ? { confirmCritical: true } : {}),
       ...caps,
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
       ...(ledger ? { ledger } : {}),
     });
     return completeCommand(exitCode);
@@ -791,6 +797,7 @@ ${bold('OPTIONS')}
   --max-retries N   Retry failed tool calls N times in headless mode (default 3)
   --max-cost USD    Headless: stop once recorded run spend reaches USD (exit 6)
   --max-time SECS   Headless: stop after SECS of wall-clock time (exit 6)
+  --resume ID       Headless: continue a prior saved session conversation
   --reasoning-effort LEVEL  Headless: request a live-supported reasoning effort
   --debug           Verbose logging to /tmp/calliope-debug.log (input, provider, modals)
 

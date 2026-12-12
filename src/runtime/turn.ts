@@ -124,6 +124,10 @@ export interface TurnOptions {
   /** Opt-in explicit phase/effect capture; existing callers retain the v1 wire. */
   runtimeStateVersion?: 1 | 2;
   runtimeClock?: { startedAt: number; deadline: number | null };
+  /** Emit a one-shot soft budget wrap-up reminder before hitting time/cost/iteration caps. */
+  softBudgetWarning?: boolean;
+  /** Optional wall-clock window for soft wrap-up warnings without enabling runtime state capture. */
+  softClock?: { startedAt: number; deadline: number | null };
   /** Runs after the writer and control observation, before any later effect. */
   onRuntimeStateCommitted?: (state: Readonly<TurnRuntimeState>, progress: Readonly<TurnProgress>, signal?: AbortSignal) => Promise<void>;
   /** Persist consumed iteration/check allowance before effects through the checkpoint writer. */
@@ -319,6 +323,50 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     }
   }
   let safetyBranch: Promise<void> | undefined;
+  let softBudgetWarned = false;
+  let activeWrapUpNotice: string | undefined;
+  const recentToolSigs: string[] = [];
+  let consecutiveToolFailures = 0;
+  let pendingLoopGuardNotice: string | undefined;
+  const recordToolForLoopGuard = (call: ToolCall, result: ToolResult): void => {
+    if (!options.softBudgetWarning) return;
+    const sig = `${call.name}:${JSON.stringify(call.arguments)}`;
+    recentToolSigs.push(sig);
+    if (recentToolSigs.length > 6) recentToolSigs.shift();
+    const identicalCount = recentToolSigs.filter(s => s === sig).length;
+    const failed = Boolean(result.isError) || (call.name === 'shell' && /^Exit code [1-9]\d*/.test(result.result));
+    consecutiveToolFailures = failed ? consecutiveToolFailures + 1 : 0;
+    if (identicalCount >= 3 || consecutiveToolFailures >= 3) {
+      pendingLoopGuardNotice = identicalCount >= 3
+        ? `[LOOP GUARD: You ran the exact same ${call.name} call ${identicalCount} times in recent steps. Stop repeating it and try a different approach.]`
+        : `[LOOP GUARD: ${consecutiveToolFailures} consecutive tool/command failures. Step back, read the exact error output carefully, and switch to a different strategy instead of retrying the same pattern.]`;
+      if (consecutiveToolFailures >= 3) consecutiveToolFailures = 0;
+    }
+  };
+  const computeSoftBudgetNotice = (): string | undefined => {
+    if (!options.softBudgetWarning) return undefined;
+    const reasons: string[] = [];
+    const clock = options.softClock ?? options.runtimeClock;
+    if (clock && clock.deadline !== null) {
+      const totalMs = Math.max(1, clock.deadline - clock.startedAt);
+      const remainingMs = clock.deadline - Date.now();
+      const thresholdMs = Math.min(120_000, Math.max(15_000, totalMs * 0.15));
+      if (remainingMs > 2_000 && remainingMs <= thresholdMs) {
+        reasons.push(`~${Math.max(1, Math.round(remainingMs / 1000))}s remaining`);
+      }
+    }
+    if (options.maxCostPerRun !== undefined && options.maxCostPerRun > 0 && totals.cost > 0) {
+      const remainingUsd = options.maxCostPerRun - totals.cost;
+      if (remainingUsd > 0 && remainingUsd <= options.maxCostPerRun * 0.2) {
+        reasons.push(`~$${remainingUsd.toFixed(2)} budget remaining`);
+      }
+    }
+    if (Number.isFinite(limit) && limit >= 4 && (limit - iterations) <= 1) {
+      reasons.push(`${Math.max(0, limit - iterations + 1)} iteration(s) remaining`);
+    }
+    if (!reasons.length) return undefined;
+    return `[BUDGET WRAP-UP: ${reasons.join(', ')}. Stop exploratory searches now, finish your current edit or a single fast verification check, and output a clear final summary of what is done and anything remaining.]`;
+  };
   // Parallel tools can finish together: serialize snapshots and copy each boundary now.
   let checkpointTail = Promise.resolve();
   const checkpoint = (status: RecoveryStatus): Promise<void> => {
@@ -634,6 +682,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       throwIfCancelled(signal); checkBudget();
     }
     await options.onToolResult?.(structuredClone(call), result, iterations, output);
+    recordToolForLoopGuard(call, result);
   };
   const settleToolEffect = async (call: ToolCall): Promise<void> => {
     if (runtimeState) {
@@ -714,10 +763,10 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         result: invalid?.reason ?? 'Execution admission is missing; tool refused.', isError: true };
       try {
         if (toolRuntime) return await toolRuntime.execute(call, {
-          signal, timeoutMs: Math.min(60000, guard ? Math.max(1, guard.deadline - Date.now()) : 60000),
+          signal, timeoutMs: Math.min(120000, guard ? Math.max(1, guard.deadline - Date.now()) : 120000),
           onOutput: chunk => options.onToolOutput?.(outputCall, chunk),
         });
-        return await executeTool(call, options.cwd, Math.min(60000,guard?Math.max(1,guard.deadline-Date.now()):60000), chunk => options.onToolOutput?.(outputCall, chunk), {
+        return await executeTool(call, options.cwd, Math.min(120000,guard?Math.max(1,guard.deadline-Date.now()):120000), chunk => options.onToolOutput?.(outputCall, chunk), {
       ...options.toolOptions, ...(guard?{authority:guard.check,brain:{...guard.brainContext(),runlog,mode:options.mode},fs:agentFiles(guard,options.execution!.agentId,call,signal)}:{}), signal, appendAnchorHash: isLocalBackend(currentRequest.provider), auditPermission: event => runlog.policyEvent(event),
     }); } catch (error) {
         throwIfCancelled(signal);
@@ -836,7 +885,26 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         const primaryOperation = providerOperation('primary');
         const primaryExtra: ChatOptions = forceDisableThinkingOnce ? { disableThinking: true } : {};
         forceDisableThinkingOnce = false;
-        let response = await request(currentRequest, primaryExtra, true, primaryOperation);
+        const freshWrapUp = computeSoftBudgetNotice();
+        if (freshWrapUp) {
+          activeWrapUpNotice = freshWrapUp;
+          if (!softBudgetWarned) {
+            softBudgetWarned = true;
+            await hostCallback('onWarning', () => options.onWarning?.(freshWrapUp));
+          }
+        }
+        const ephemeralNotices: Message[] = [];
+        if (activeWrapUpNotice) ephemeralNotices.push({ role: 'system', content: activeWrapUpNotice });
+        if (pendingLoopGuardNotice) {
+          const loopMsg = pendingLoopGuardNotice;
+          pendingLoopGuardNotice = undefined;
+          await hostCallback('onWarning', () => options.onWarning?.(loopMsg));
+          ephemeralNotices.push({ role: 'system', content: loopMsg });
+        }
+        const outboundRequest = ephemeralNotices.length
+          ? { ...currentRequest, messages: [...currentRequest.messages, ...ephemeralNotices] }
+          : currentRequest;
+        let response = await request(outboundRequest, primaryExtra, true, primaryOperation);
         throwIfCancelled(signal);
         // A reply cut off by the output limit may carry a partial tool call: never run, store or repair it.
         if (options.continueOnLength && response.finishReason === 'length' && response.toolCalls?.length) response = { ...response, toolCalls: undefined };

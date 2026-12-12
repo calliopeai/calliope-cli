@@ -28,7 +28,7 @@ import { computeAnchorHash, anchorHashFooter } from './local-model.js';
 export const TOOLS: Tool[] = [
   {
     name: 'shell',
-    description: 'Execute a shell command and return the output. Use for running programs, builds, tests, git commands, file operations, etc. Pass timeout_ms (up to 600000) for long-running builds or test suites.',
+    description: 'Run a shell command (builds, tests, git, programs). Prefer read_file/edit_file/write_file/list_files/grep for file work. Use timeout_ms (up to 600000) for slow commands and redirect stdio (</dev/null >/dev/null 2>&1 &) for background jobs.',
     parameters: {
       type: 'object',
       properties: {
@@ -38,7 +38,7 @@ export const TOOLS: Tool[] = [
         },
         timeout_ms: {
           type: 'number',
-          description: 'Optional timeout in milliseconds (default 120000, max 600000). Use higher values for builds, installs, or slow tests instead of polling with sleep.',
+          description: 'Timeout in ms (default 120000, max 600000).',
         },
       },
       required: ['command'],
@@ -46,7 +46,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'read_file',
-    description: 'Read a text file or image (png/jpg/gif/webp)',
+    description: 'Read a text file (start_line/end_line) or image (png/jpg/gif/webp). Prefer this over shell cat/sed.',
     parameters: {
       type: 'object',
       properties: {
@@ -222,7 +222,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'edit_file',
-    description: 'Edit a file by replacing an exact string. Prefer this over write_file for modifications. Fails if old_string is not found or appears multiple times (use replace_all for intentional multi-replace).',
+    description: 'Edit a file by replacing an exact string. Prefer over write_file; pass edits[] for atomic multi-hunk edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -242,8 +242,21 @@ export const TOOLS: Tool[] = [
           type: 'boolean',
           description: 'If true, replace all occurrences. If false (default), fails when multiple matches exist.',
         },
+        edits: {
+          type: 'array',
+          description: 'Atomic list of { old_string, new_string, replace_all? } edits',
+          items: {
+            type: 'object',
+            properties: {
+              old_string: { type: 'string' },
+              new_string: { type: 'string' },
+              replace_all: { type: 'boolean' },
+            },
+            required: ['old_string', 'new_string'],
+          },
+        },
       },
-      required: ['path', 'old_string', 'new_string'],
+      required: ['path'],
     },
   },
   {
@@ -802,16 +815,31 @@ export async function executeTool(
         if (typeof args.path !== 'string') {
           return { toolCallId: id, result: 'Error: path must be a string', isError: true };
         }
-        if (typeof args.old_string !== 'string') {
-          return { toolCallId: id, result: 'Error: old_string must be a string', isError: true };
-        }
-        if (typeof args.new_string !== 'string') {
-          return { toolCallId: id, result: 'Error: new_string must be a string', isError: true };
-        }
-        const replaceAll = args.replace_all === true;
         // anchor_hash is optional and accepted from any caller; it is only
         // advertised in the simplified local schema (feature 4).
         const anchorHash = typeof args.anchor_hash === 'string' ? args.anchor_hash : undefined;
+        if (Array.isArray(args.edits)) {
+          if (args.edits.length === 0) {
+            return { toolCallId: id, result: 'Error: edits array must contain at least one edit', isError: true };
+          }
+          const hunks: Array<{ oldString: string; newString: string; replaceAll: boolean }> = [];
+          for (let i = 0; i < args.edits.length; i++) {
+            const item = args.edits[i] as Record<string, unknown> | undefined;
+            if (!item || typeof item.old_string !== 'string' || typeof item.new_string !== 'string') {
+              return { toolCallId: id, result: `Error: edits[${i}] must have string old_string and new_string`, isError: true };
+            }
+            hunks.push({ oldString: item.old_string, newString: item.new_string, replaceAll: item.replace_all === true });
+          }
+          result = await editFileBatch(args.path, hunks, cwd, anchorHash, options?.fs);
+          break;
+        }
+        if (typeof args.old_string !== 'string') {
+          return { toolCallId: id, result: 'Error: old_string must be a string (or provide edits[])', isError: true };
+        }
+        if (typeof args.new_string !== 'string') {
+          return { toolCallId: id, result: 'Error: new_string must be a string (or provide edits[])', isError: true };
+        }
+        const replaceAll = args.replace_all === true;
         result = await editFile(args.path, args.old_string, args.new_string, replaceAll, cwd, anchorHash, options?.fs);
         break;
       }
@@ -1118,7 +1146,10 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     }
 
     if (result.exitCode !== 0) {
-      return `Exit code ${result.exitCode}\n${output}`;
+      const offlineHint = !networkEnabled && /ENOTFOUND|EAI_AGAIN|Could not resolve host|Temporary failure in name resolution|network is unreachable|listen EPERM|connect EPERM|EPERM.*(?:127\.0\.0\.1|localhost|::1)/i.test(rawOutput)
+        ? '\n\n[Note: Shell network and socket access is disabled in sandbox mode (set CALLIOPE_SHELL_NETWORK=1 to enable). Do not retry socket bind/network install loops or run rm -rf node_modules; test in-process or mock network calls instead.]'
+        : '';
+      return `Exit code ${result.exitCode}\n${output}${offlineHint}`;
     }
     return output || '(no output)';
   }
@@ -1164,8 +1195,16 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     const proc = spawn('bash', ['-c', command], {
       cwd,
       detached: detachedProcess,
-      env: { ...process.env, TERM: 'dumb' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      // Prevent interactive prompts (apt/tzdata debconf, git credential prompts, pip)
+      // from hanging until timeout when no TTY is attached.
+      env: {
+        DEBIAN_FRONTEND: 'noninteractive',
+        GIT_TERMINAL_PROMPT: '0',
+        PIP_NO_INPUT: '1',
+        ...process.env,
+        TERM: 'dumb',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     const stopped = bindProcessCancellation(proc, signal);
@@ -1184,7 +1223,45 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       stderrBuf.append(chunk);
     });
 
+    let settled = false;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = async (code: number | null, detachedBg = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      if (!detachedBg) {
+        await stopped;
+      } else {
+        proc.stdout?.removeAllListeners('data');
+        proc.stderr?.removeAllListeners('data');
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+        proc.unref?.();
+      }
+      const stdout = stdoutBuf.render();
+      const stderr = stderrBuf.render();
+      let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
+
+      if (stdoutBuf.isTruncated() || stderrBuf.isTruncated()) {
+        output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
+      }
+      if (detachedBg) {
+        output += '\n\n[Note: Shell exited while a background process kept stdout/stderr open. For background jobs, redirect stdio (</dev/null >/dev/null 2>&1 &).]';
+      }
+
+      if (code !== 0 && code !== null) {
+        resolve(`Exit code ${code}\n${output}`);
+      } else {
+        resolve(output || '(no output)');
+      }
+    };
+
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       try {
         if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGTERM');
         else proc.kill('SIGTERM');
@@ -1207,26 +1284,23 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands)${partialSuffix}`));
     }, timeout);
 
-    proc.on('close', async (code) => {
-      clearTimeout(timer);
-      await stopped;
-      const stdout = stdoutBuf.render();
-      const stderr = stderrBuf.render();
-      let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
+    proc.on('exit', (code) => {
+      if (settled) return;
+      // If a backgrounded grandchild keeps stdout/stderr open, 'close' won't fire
+      // until that grandchild exits. Allow a brief drain window, then resolve cleanly.
+      exitDrainTimer = setTimeout(() => { void finish(code, true); }, 300);
+      exitDrainTimer.unref?.();
+    });
 
-      if (stdoutBuf.isTruncated() || stderrBuf.isTruncated()) {
-        output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
-      }
-
-      if (code !== 0) {
-        resolve(`Exit code ${code}\n${output}`);
-      } else {
-        resolve(output || '(no output)');
-      }
+    proc.on('close', (code) => {
+      void finish(code, false);
     });
 
     proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       reject(err);
     });
   });
@@ -1959,6 +2033,117 @@ async function editFile(
   const updated = content.replace(oldString, () => newString);
   await writeUpdated(updated);
   return buildEditDiff(oldString, newString, filePath, 1);
+}
+
+/**
+ * Apply multiple non-overlapping exact-string replacements to a file atomically.
+ * Validates every hunk against the original content before modifying disk.
+ */
+async function editFileBatch(
+  filePath: string,
+  hunks: Array<{ oldString: string; newString: string; replaceAll: boolean }>,
+  cwd: string,
+  anchorHash?: string,
+  fsDelegate?: FsDelegate,
+): Promise<string> {
+  const absPath = validatePath(filePath, cwd);
+
+  let content: string;
+  if (fsDelegate?.readTextFile) {
+    content = await fsDelegate.readTextFile(absPath);
+  } else {
+    if (!fs.existsSync(absPath)) throw new Error(`File not found: ${absPath}`);
+    const stats = fs.statSync(absPath);
+    if (stats.isDirectory()) throw new Error(`Path is a directory: ${absPath}`);
+    content = fs.readFileSync(absPath, 'utf-8');
+  }
+
+  if (anchorHash !== undefined) {
+    const currentHash = computeAnchorHash(content);
+    if (anchorHash !== currentHash) {
+      throw new Error(
+        `anchor_hash mismatch: file has changed since you read it (you sent "${anchorHash}", current is "${currentHash}"). Re-read ${filePath} before editing.`,
+      );
+    }
+  }
+
+  const lineOf = (pos: number): number => {
+    let lineNo = 1;
+    for (let i = 0; i < pos; i++) {
+      if (content.charCodeAt(i) === 10) lineNo++;
+    }
+    return lineNo;
+  };
+
+  const diagnose = (needle: string): string => {
+    const first = needle.split('\n').map(l => l.trim()).find(l => l.length > 0);
+    if (!first) return '';
+    const fileLines = content.split('\n');
+    for (let i = 0; i < fileLines.length; i++) {
+      if (fileLines[i]!.trim().includes(first)) {
+        const start = Math.max(0, i - 1);
+        const end = Math.min(fileLines.length, i + 2);
+        return ` (closest: lines ${start + 1}-${end}: ${fileLines.slice(start, end).map(l => l.trim()).join(' | ')})`;
+      }
+    }
+    return '';
+  };
+
+  interface Span { start: number; end: number; newString: string; hunkIndex: number }
+  const spans: Span[] = [];
+  const errors: string[] = [];
+
+  for (let i = 0; i < hunks.length; i++) {
+    const { oldString, newString, replaceAll } = hunks[i]!;
+    if (!oldString) {
+      errors.push(`edits[${i}]: old_string must not be empty`);
+      continue;
+    }
+    const positions: number[] = [];
+    let pos = 0;
+    while ((pos = content.indexOf(oldString, pos)) !== -1) {
+      positions.push(pos);
+      pos += oldString.length;
+    }
+    if (positions.length === 0) {
+      errors.push(`edits[${i}]: old_string not found${diagnose(oldString)}`);
+    } else if (positions.length > 1 && !replaceAll) {
+      const lines = positions.slice(0, 10).map(lineOf);
+      errors.push(`edits[${i}]: matches ${positions.length} occurrences (at lines ${lines.join(', ')}) — use replace_all: true or make old_string more specific`);
+    } else {
+      for (const p of positions) {
+        spans.push({ start: p, end: p + oldString.length, newString, hunkIndex: i });
+      }
+    }
+  }
+
+  // Sort spans by start ascending and check for overlaps
+  spans.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i]!.start < spans[i - 1]!.end) {
+      errors.push(`edits[${spans[i - 1]!.hunkIndex}] and edits[${spans[i]!.hunkIndex}] overlap; combine them into one edit`);
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`Atomic edit_file aborted (no changes written to ${filePath}):\n- ${errors.join('\n- ')}`);
+  }
+
+  // Apply from back to front so earlier offsets remain exact (and never interpret $&, $1, $$)
+  let updated = content;
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const s = spans[i]!;
+    updated = updated.slice(0, s.start) + s.newString + updated.slice(s.end);
+  }
+
+  if (fsDelegate?.writeTextFile) {
+    await fsDelegate.writeTextFile(absPath, updated);
+  } else {
+    fs.writeFileSync(absPath, updated);
+  }
+
+  const label = spans.length === 1 ? '1 replacement' : `${spans.length} replacements across ${hunks.length} edit${hunks.length === 1 ? '' : 's'}`;
+  return `[edited: ${filePath} — applied ${label}]`;
 }
 
 /**
