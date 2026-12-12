@@ -298,4 +298,39 @@ describe('headless --resume, retry visibility, and soft budget wrap-up', () => {
     expect(seenPerCall[3]?.some(m => m.role === 'system' && typeof m.content === 'string' && m.content.includes('LOOP GUARD'))).toBe(true);
     expect(events.some(e => e.type === 'status' && String((e.data as { message?: string }).message).includes('LOOP GUARD'))).toBe(true);
   });
+
+  it('executes independent read_file tool calls concurrently in headless mode', async () => {
+    mockChat
+      .mockResolvedValueOnce({
+        content: '',
+        toolCalls: [
+          { id: 'r1', name: 'read_file', arguments: { path: 'a.ts' } },
+          { id: 'r2', name: 'read_file', arguments: { path: 'b.ts' } },
+          { id: 'r3', name: 'read_file', arguments: { path: 'c.ts' } },
+        ],
+        finishReason: 'tool_use',
+        usage: { inputTokens: 20, outputTokens: 10 },
+      })
+      .mockResolvedValueOnce({
+        content: 'All 3 read in parallel.',
+        finishReason: 'stop',
+        usage: { inputTokens: 20, outputTokens: 10 },
+      });
+
+    let active = 0;
+    let peak = 0;
+    mockExecuteTool.mockImplementation(async (call: { id: string }) => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(r => setTimeout(r, 40));
+      active--;
+      return { toolCallId: call.id, result: 'ok' };
+    });
+
+    const cap = captureStdout();
+    const code = await runHeadless({ provider: 'anthropic', model: 'claude-sonnet-4-6', prompt: 'read 3 files', outputMode: 'json' });
+    cap.restore();
+    expect(code).toBe(0);
+    expect(peak).toBeGreaterThanOrEqual(2);
+  });
 });

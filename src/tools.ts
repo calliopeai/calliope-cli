@@ -222,7 +222,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'edit_file',
-    description: 'Edit a file by replacing an exact string. Prefer this over write_file for modifications. Fails if old_string is not found or appears multiple times (use replace_all for intentional multi-replace).',
+    description: 'Edit a file by replacing an exact string. Prefer this over write_file for modifications; pass edits[] to apply multiple non-overlapping replacements atomically in one call. Fails if old_string is not found or appears multiple times without replace_all.',
     parameters: {
       type: 'object',
       properties: {
@@ -242,8 +242,21 @@ export const TOOLS: Tool[] = [
           type: 'boolean',
           description: 'If true, replace all occurrences. If false (default), fails when multiple matches exist.',
         },
+        edits: {
+          type: 'array',
+          description: 'Optional list of { old_string, new_string, replace_all? } replacements to apply atomically in one call instead of old_string/new_string.',
+          items: {
+            type: 'object',
+            properties: {
+              old_string: { type: 'string', description: 'Exact string to replace' },
+              new_string: { type: 'string', description: 'Replacement string' },
+              replace_all: { type: 'boolean', description: 'Replace all occurrences (default false)' },
+            },
+            required: ['old_string', 'new_string'],
+          },
+        },
       },
-      required: ['path', 'old_string', 'new_string'],
+      required: ['path'],
     },
   },
   {
@@ -802,16 +815,31 @@ export async function executeTool(
         if (typeof args.path !== 'string') {
           return { toolCallId: id, result: 'Error: path must be a string', isError: true };
         }
-        if (typeof args.old_string !== 'string') {
-          return { toolCallId: id, result: 'Error: old_string must be a string', isError: true };
-        }
-        if (typeof args.new_string !== 'string') {
-          return { toolCallId: id, result: 'Error: new_string must be a string', isError: true };
-        }
-        const replaceAll = args.replace_all === true;
         // anchor_hash is optional and accepted from any caller; it is only
         // advertised in the simplified local schema (feature 4).
         const anchorHash = typeof args.anchor_hash === 'string' ? args.anchor_hash : undefined;
+        if (Array.isArray(args.edits)) {
+          if (args.edits.length === 0) {
+            return { toolCallId: id, result: 'Error: edits array must contain at least one edit', isError: true };
+          }
+          const hunks: Array<{ oldString: string; newString: string; replaceAll: boolean }> = [];
+          for (let i = 0; i < args.edits.length; i++) {
+            const item = args.edits[i] as Record<string, unknown> | undefined;
+            if (!item || typeof item.old_string !== 'string' || typeof item.new_string !== 'string') {
+              return { toolCallId: id, result: `Error: edits[${i}] must have string old_string and new_string`, isError: true };
+            }
+            hunks.push({ oldString: item.old_string, newString: item.new_string, replaceAll: item.replace_all === true });
+          }
+          result = await editFileBatch(args.path, hunks, cwd, anchorHash, options?.fs);
+          break;
+        }
+        if (typeof args.old_string !== 'string') {
+          return { toolCallId: id, result: 'Error: old_string must be a string (or provide edits[])', isError: true };
+        }
+        if (typeof args.new_string !== 'string') {
+          return { toolCallId: id, result: 'Error: new_string must be a string (or provide edits[])', isError: true };
+        }
+        const replaceAll = args.replace_all === true;
         result = await editFile(args.path, args.old_string, args.new_string, replaceAll, cwd, anchorHash, options?.fs);
         break;
       }
@@ -1997,6 +2025,117 @@ async function editFile(
   const updated = content.replace(oldString, () => newString);
   await writeUpdated(updated);
   return buildEditDiff(oldString, newString, filePath, 1);
+}
+
+/**
+ * Apply multiple non-overlapping exact-string replacements to a file atomically.
+ * Validates every hunk against the original content before modifying disk.
+ */
+async function editFileBatch(
+  filePath: string,
+  hunks: Array<{ oldString: string; newString: string; replaceAll: boolean }>,
+  cwd: string,
+  anchorHash?: string,
+  fsDelegate?: FsDelegate,
+): Promise<string> {
+  const absPath = validatePath(filePath, cwd);
+
+  let content: string;
+  if (fsDelegate?.readTextFile) {
+    content = await fsDelegate.readTextFile(absPath);
+  } else {
+    if (!fs.existsSync(absPath)) throw new Error(`File not found: ${absPath}`);
+    const stats = fs.statSync(absPath);
+    if (stats.isDirectory()) throw new Error(`Path is a directory: ${absPath}`);
+    content = fs.readFileSync(absPath, 'utf-8');
+  }
+
+  if (anchorHash !== undefined) {
+    const currentHash = computeAnchorHash(content);
+    if (anchorHash !== currentHash) {
+      throw new Error(
+        `anchor_hash mismatch: file has changed since you read it (you sent "${anchorHash}", current is "${currentHash}"). Re-read ${filePath} before editing.`,
+      );
+    }
+  }
+
+  const lineOf = (pos: number): number => {
+    let lineNo = 1;
+    for (let i = 0; i < pos; i++) {
+      if (content.charCodeAt(i) === 10) lineNo++;
+    }
+    return lineNo;
+  };
+
+  const diagnose = (needle: string): string => {
+    const first = needle.split('\n').map(l => l.trim()).find(l => l.length > 0);
+    if (!first) return '';
+    const fileLines = content.split('\n');
+    for (let i = 0; i < fileLines.length; i++) {
+      if (fileLines[i]!.trim().includes(first)) {
+        const start = Math.max(0, i - 1);
+        const end = Math.min(fileLines.length, i + 2);
+        return ` (closest: lines ${start + 1}-${end}: ${fileLines.slice(start, end).map(l => l.trim()).join(' | ')})`;
+      }
+    }
+    return '';
+  };
+
+  interface Span { start: number; end: number; newString: string; hunkIndex: number }
+  const spans: Span[] = [];
+  const errors: string[] = [];
+
+  for (let i = 0; i < hunks.length; i++) {
+    const { oldString, newString, replaceAll } = hunks[i]!;
+    if (!oldString) {
+      errors.push(`edits[${i}]: old_string must not be empty`);
+      continue;
+    }
+    const positions: number[] = [];
+    let pos = 0;
+    while ((pos = content.indexOf(oldString, pos)) !== -1) {
+      positions.push(pos);
+      pos += oldString.length;
+    }
+    if (positions.length === 0) {
+      errors.push(`edits[${i}]: old_string not found${diagnose(oldString)}`);
+    } else if (positions.length > 1 && !replaceAll) {
+      const lines = positions.slice(0, 10).map(lineOf);
+      errors.push(`edits[${i}]: matches ${positions.length} occurrences (at lines ${lines.join(', ')}) — use replace_all: true or make old_string more specific`);
+    } else {
+      for (const p of positions) {
+        spans.push({ start: p, end: p + oldString.length, newString, hunkIndex: i });
+      }
+    }
+  }
+
+  // Sort spans by start ascending and check for overlaps
+  spans.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i]!.start < spans[i - 1]!.end) {
+      errors.push(`edits[${spans[i - 1]!.hunkIndex}] and edits[${spans[i]!.hunkIndex}] overlap; combine them into one edit`);
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`Atomic edit_file aborted (no changes written to ${filePath}):\n- ${errors.join('\n- ')}`);
+  }
+
+  // Apply from back to front so earlier offsets remain exact (and never interpret $&, $1, $$)
+  let updated = content;
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const s = spans[i]!;
+    updated = updated.slice(0, s.start) + s.newString + updated.slice(s.end);
+  }
+
+  if (fsDelegate?.writeTextFile) {
+    await fsDelegate.writeTextFile(absPath, updated);
+  } else {
+    fs.writeFileSync(absPath, updated);
+  }
+
+  const label = spans.length === 1 ? '1 replacement' : `${spans.length} replacements across ${hunks.length} edit${hunks.length === 1 ? '' : 's'}`;
+  return `[edited: ${filePath} — applied ${label}]`;
 }
 
 /**

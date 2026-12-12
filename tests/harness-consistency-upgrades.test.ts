@@ -103,4 +103,70 @@ describe('harness consistency upgrades', () => {
       expect(prompt).toContain('rm -rf node_modules');
     });
   });
+
+  describe('atomic multi-hunk edit_file (edits[])', () => {
+    it('applies multiple non-overlapping edits atomically and preserves literal $ patterns', async () => {
+      const p = path.join(tmpDir, 'multi.ts');
+      fs.writeFileSync(p, 'const a = 1;\nconst b = 2;\nconst c = 3;\n');
+      const res = await executeTool(
+        {
+          id: 'multi-ok',
+          name: 'edit_file',
+          arguments: {
+            path: 'multi.ts',
+            edits: [
+              { old_string: 'const a = 1;', new_string: 'const a = "$1";' },
+              { old_string: 'const c = 3;', new_string: 'const c = "$&";' },
+            ],
+          },
+        },
+        tmpDir,
+      );
+      expect(res.isError).toBeFalsy();
+      expect(res.result).toContain('2 replacements across 2 edits');
+      expect(fs.readFileSync(p, 'utf8')).toBe('const a = "$1";\nconst b = 2;\nconst c = "$&";\n');
+    });
+
+    it('aborts atomically without touching disk when any hunk fails or overlaps', async () => {
+      const p = path.join(tmpDir, 'atomic.ts');
+      const original = 'alpha\nbeta\ngamma\n';
+      fs.writeFileSync(p, original);
+
+      const miss = await executeTool(
+        {
+          id: 'multi-miss',
+          name: 'edit_file',
+          arguments: {
+            path: 'atomic.ts',
+            edits: [
+              { old_string: 'alpha', new_string: 'ALPHA' },
+              { old_string: 'does-not-exist', new_string: 'X' },
+            ],
+          },
+        },
+        tmpDir,
+      );
+      expect(miss.isError).toBe(true);
+      expect(miss.result).toContain('Atomic edit_file aborted');
+      expect(fs.readFileSync(p, 'utf8')).toBe(original);
+
+      const overlap = await executeTool(
+        {
+          id: 'multi-overlap',
+          name: 'edit_file',
+          arguments: {
+            path: 'atomic.ts',
+            edits: [
+              { old_string: 'alpha\nbeta', new_string: 'X' },
+              { old_string: 'beta\ngamma', new_string: 'Y' },
+            ],
+          },
+        },
+        tmpDir,
+      );
+      expect(overlap.isError).toBe(true);
+      expect(overlap.result).toContain('overlap');
+      expect(fs.readFileSync(p, 'utf8')).toBe(original);
+    });
+  });
 });

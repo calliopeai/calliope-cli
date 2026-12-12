@@ -539,6 +539,7 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       ...(!options.retainRuntimeState && !options.ledger ? {
         softBudgetWarning: true,
         ...(clock.deadline !== null ? { softClock: { startedAt: clock.started, deadline: clock.deadline } } : {}),
+        ...(!options.control ? { parallel: true } : {}),
       } : {}),
       captureToolOutput: true,
       client: 'headless',
