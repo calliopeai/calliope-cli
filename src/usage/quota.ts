@@ -70,6 +70,10 @@ export function clearLiveRateLimits(): void {
   liveRateLimits.clear();
 }
 
+export function getLiveRateLimit(provider: string): RateLimitWindow | undefined {
+  return liveRateLimits.get(provider as QuotaProvider);
+}
+
 function getHeader(headers: Headers | Record<string, string | undefined>, name: string): string | undefined {
   if (typeof (headers as Headers).get === 'function') {
     return (headers as Headers).get(name) ?? undefined;

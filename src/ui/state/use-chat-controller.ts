@@ -31,7 +31,8 @@ import { IterationLedger } from '../../iteration-ledger.js';
 import { getDefaultSmartRoutingConfig } from '../../router.js';
 import type { SmartRoutingConfig } from '../../router.js';
 import { fleetActive, fleetStartPolling, fleetPostMessage } from '../../fleet.js';
-import { runAgentImpl, runLoopImpl, validateAndRepairMessagesImpl } from '../agent.js';
+import { runAgentImpl, runGoalImpl, runLoopImpl, validateAndRepairMessagesImpl } from '../agent.js';
+import type { GoalRunOptions } from '../../goal-mode.js';
 import type { AgentContext } from '../agent.js';
 import { handleCommand } from '../commands.js';
 import type { CommandContext } from '../commands.js';
@@ -325,6 +326,20 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     }
   }, [buildAgentContext, runSubmission, setQueuedMessages, setEditingQueueIndex]);
 
+  const runGoal = useCallback(async (goal: string, options: GoalRunOptions) => {
+    setIsRunningTurn(true);
+    try {
+      await turnController.current.run(signal => runGoalImpl({ ...buildAgentContext(), signal, afterLoopTurn: async () => {
+        const next = queuedMessagesRef.current[0];
+        if (!next) return true;
+        setQueuedMessages(previous => previous.slice(1)); setEditingQueueIndex(null);
+        return runSubmission(next, signal);
+      } }, goal, options));
+    } finally {
+      setIsRunningTurn(false);
+    }
+  }, [buildAgentContext, runSubmission, setQueuedMessages, setEditingQueueIndex]);
+
   const handleFleetInstruction = useCallback((instruction: string) => {
     if (isProcessingRef.current) {
       try { setQueuedMessages(prev => [...prev, createSubmission(instruction, selectionRef.current)]); }
@@ -376,13 +391,14 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
     addMessage,
     estimateContextTokens,
     runLoop,
+    runGoal,
     startFleetPolling: () => { fleetStartPolling(handleFleetInstruction); },
     openProviderPicker: () => openProviderPickerRef.current?.(),
   }), [onWorkflowProgress,workflowHudMode,approval.store, approval.request, transcript.toolOutputs, provider, modelState.reload, actualProvider, actualModel, model, mode, confirmMode, confirmCritical, messages, stats.stats, stats.setStats,
     stats.setContextTokens, loopActive, isProcessing, thinkingState, streamingResponse, queuedMessages,
     modal.modalMode, modal.setModalMode, modal.setToolOutput, modal.setAvailableModels, setProvider, setModel, setMode, modelState.setConfirmMode, modelState.setConfirmCritical,
     setMessages, setLoopActive, loop.setLoopPrompt, loop.setLoopMaxIterations, loop.setLoopCompletionPromise,
-    loop.setLoopIteration, addMessage, estimateContextTokens, runLoop, handleFleetInstruction]);
+    loop.setLoopIteration, addMessage, estimateContextTokens, runLoop, runGoal, handleFleetInstruction]);
 
   const buildCommandContextRef = useRef(buildCommandContext);
   buildCommandContextRef.current = buildCommandContext;

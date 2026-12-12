@@ -289,6 +289,16 @@ async function main(): Promise<void> {
     return completeCommand(await runLedgerCommand(rawArgs.slice(1)));
   }
 
+  if (args[0] === 'goal') {
+    headlessCancellation = new AbortController();
+    const { runGoalCliCommand } = await import('./headless-goal.js');
+    return completeCommand(await runGoalCliCommand(rawArgs.slice(1), {
+      signal: headlessCancellation.signal,
+      confirmCritical,
+      maxRetries,
+    }));
+  }
+
   if (args[0] === 'orchestrate') {
     headlessCancellation = new AbortController();
     const { runGoalCommand } = await import('./goals/index.js');
@@ -594,6 +604,17 @@ ${bold('EXAMPLES')}
   calliope doctor --probe
   calliope doctor provider google --probe --json
 `,
+  goal: `
+${bold('calliope goal')} - Run a free-form autonomous goal until verified complete
+
+${bold('USAGE')}
+  calliope goal "<free-form goal>" [--verify "<cmd>"] [--max-rounds N] [--max-cost USD] [--max-time SEC]
+    [--provider NAME] [--model ID] [--reasoning-effort LEVEL] [--json]
+
+${bold('EXAMPLES')}
+  calliope goal "Fix all failing tests and clean up lint warnings" --verify "npm test"
+  calliope goal "Migrate the API layer to v2" --max-rounds 20 --max-cost 5 --max-time 7200 --json
+`,
   orchestrate: `
 ${bold('calliope orchestrate')} - Propose, review, and supervise bounded multi-agent goals
 
@@ -711,6 +732,7 @@ ${bold('USAGE')}
   calliope migration review-verification|verify --plan <file> [--repository <root> --approve <digest>] [--json]   Verify pinned CLI behavior
   calliope migration assess --request <file> --repository <root> [--json]   Prepare a read-only migration assessment
   calliope improve capabilities|history|propose|run|rollback [--run <id>] [--json]   Inspect or control bounded improvements
+  calliope goal "<free-form goal>" [--verify "<cmd>"] [--max-rounds N] [--max-cost USD] [--max-time SEC] [--json]   Autonomous self-audited goal
   calliope orchestrate <goal> [--tokens N] [--cost USD] [--json]   Propose bounded work for review
   calliope orchestrate <goal> --supervise --isolation-image sha256:ID [--principle robustness]
     [--controller-provider NAME --controller-model ID] [--supervision-reviewer-provider NAME --supervision-reviewer-model ID]

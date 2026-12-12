@@ -62,6 +62,10 @@ const DEFAULT_DENIED_PATTERNS = [
 // Scope Manager
 // ============================================================================
 
+function dirPrefix(dir: string): string {
+  return dir.endsWith(path.sep) ? dir : dir + path.sep;
+}
+
 export class ScopeManager {
   private config: ScopeConfig;
   private homeDir: string;
@@ -77,6 +81,21 @@ export class ScopeManager {
       deniedDirs: [],
       deniedPatterns: [...DEFAULT_DENIED_PATTERNS],
     };
+    this.applyEnvScope();
+  }
+
+  /**
+   * Apply operator-supplied `CALLIOPE_SCOPE` directories (comma-separated, e.g.
+   * `CALLIOPE_SCOPE=/` or `CALLIOPE_SCOPE=/tmp,/etc` inside sandboxed containers).
+   * Project `.env` files cannot set this key (`src/env-files.ts` allowlist), and
+   * denied patterns / protected CLI state directories remain enforced.
+   */
+  private applyEnvScope(): void {
+    const raw = process.env.CALLIOPE_SCOPE?.trim();
+    if (!raw) return;
+    for (const entry of raw.split(',').map(part => part.trim()).filter(Boolean)) {
+      this.addDirectory(entry);
+    }
   }
 
   snapshot(): ScopeConfig { return structuredClone(this.config); }
@@ -93,6 +112,7 @@ export class ScopeManager {
     this.config.deniedPatterns = [...DEFAULT_DENIED_PATTERNS];
     this.config.allowHome = false;
     this.config.allowTmp = false;
+    this.applyEnvScope();
   }
 
   /**
@@ -144,7 +164,7 @@ export class ScopeManager {
     }
 
     for (const allowed of this.config.allowedDirs) {
-      if (absPath.startsWith(allowed + path.sep) || absPath === allowed) {
+      if (absPath.startsWith(dirPrefix(allowed)) || absPath === allowed) {
         return { success: false, message: `Already covered by: ${allowed}` };
       }
     }
@@ -232,8 +252,8 @@ export class ScopeManager {
     for (const allowed of this.config.allowedDirs) {
       const canonicalAllowed = this.canonicalize(allowed) ?? allowed;
       if (
-        absPath.startsWith(allowed + path.sep) || absPath === allowed ||
-        absPath.startsWith(canonicalAllowed + path.sep) || absPath === canonicalAllowed
+        absPath.startsWith(dirPrefix(allowed)) || absPath === allowed ||
+        absPath.startsWith(dirPrefix(canonicalAllowed)) || absPath === canonicalAllowed
       ) {
         return { allowed: true };
       }

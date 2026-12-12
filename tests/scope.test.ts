@@ -329,6 +329,23 @@ describe('Scope Manager', () => {
       expect(result.allowed).toBe(false);
     });
   });
+
+  describe('CALLIOPE_SCOPE environment override', () => {
+    it('widens scope to "/" while still blocking denied secret patterns', () => {
+      const prev = process.env.CALLIOPE_SCOPE;
+      process.env.CALLIOPE_SCOPE = '/';
+      try {
+        resetScope(process.cwd());
+        expect(isInScope('/tmp/bench-output.log', process.cwd())).toBe(true);
+        expect(scopeManager.isInScope('/tmp/.env', process.cwd()).allowed).toBe(false);
+        expect(scopeManager.isInScope('/tmp/id_rsa', process.cwd()).allowed).toBe(false);
+      } finally {
+        if (prev === undefined) delete process.env.CALLIOPE_SCOPE;
+        else process.env.CALLIOPE_SCOPE = prev;
+        resetScope(process.cwd());
+      }
+    });
+  });
 });
 
 // ============================================================================

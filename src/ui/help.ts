@@ -67,6 +67,7 @@ function renderOverview(fleetEnabled: boolean): string {
     '  /compact [status] · /export · /import · /replay  Context & transcripts',
     '',
     'Agents & Orchestration',
+    '  /goal <prompt> [--verify "<cmd>"]    Autonomous self-audited goal until complete',
     '  /agents fanout [--workers N] <goal>  Fan out N parallel subagents (1..32)',
     '  /orchestrate <goal>                  Plan, review, and run within a budget',
     '  /panel <m1, m2> -- <goal>            Multi-model panel with live discovery',
@@ -128,6 +129,8 @@ const TOPIC_SECTIONS: Record<Exclude<HelpTopic, 'all'>, string> = {
 
   agents: [
     'Agents, Multi-Model Panels & Orchestration',
+    '  /goal <prompt> [--verify "<cmd>"] [--max-rounds N] [--max-cost USD] [--max-time SEC]',
+    '  /goal stop                           Cancel an active autonomous goal',
     '  /agents fanout [--workers 1..32] <goal>  Quick parallel subagent fan-out + HUD',
     '  /orchestrate fanout [--workers N] <goal> Alias for fan-out over orchestrate',
     '  /panel discover [query]                  Search live models across providers',
