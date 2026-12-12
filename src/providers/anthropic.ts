@@ -284,23 +284,24 @@ export async function chatAnthropic(
       const raw = Number(process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS);
       return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
     })();
-    const idleController = new AbortController();
     let idleTimedOut = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeStream: { abort?: () => void; controller?: { abort?: () => void } } | undefined;
     const armIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         idleTimedOut = true;
-        idleController.abort();
+        try {
+          if (typeof activeStream?.abort === 'function') activeStream.abort();
+          else activeStream?.controller?.abort?.();
+        } catch { /* ignore */ }
       }, idleTimeoutMs);
     };
-    const streamSignal = signal
-      ? AbortSignal.any([signal, idleController.signal])
-      : idleController.signal;
 
     try {
+      const stream = await client.messages.stream(request, signal ? { signal } : undefined);
+      activeStream = stream as unknown as typeof activeStream;
       armIdleTimer();
-      const stream = await client.messages.stream(request, { signal: streamSignal });
 
       for await (const event of stream) {
         armIdleTimer();
