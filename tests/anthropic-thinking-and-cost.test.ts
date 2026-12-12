@@ -211,4 +211,30 @@ describe('Anthropic thinking preservation, defaults, and cache-discounted cost',
     });
     expect(bedrockCost).toBeCloseTo(2.415, 6);
   });
+
+  it('suppresses thinking and default effort on one-shot disableThinking recovery turns (non-bounded only)', async () => {
+    mockGetDiscoveredModels.mockReturnValue([
+      {
+        id: 'claude-sonnet-4-6',
+        capabilities: { adaptiveThinking: true },
+        reasoningEfforts: ['low', 'medium', 'high', 'max'],
+      },
+    ]);
+    mockStreamEvents = [
+      { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
+    ];
+
+    await chatAnthropic(
+      [{ role: 'user', content: 'continue' }],
+      sampleTools,
+      'claude-sonnet-4-6',
+      () => {},
+      undefined,
+      { disableThinking: true },
+    );
+    expect(lastStreamParams?.thinking).toBeUndefined();
+    expect(lastStreamParams?.output_config).toBeUndefined();
+  });
 });
