@@ -4,7 +4,11 @@ import { assertToolArgumentObject, parseCapturedToolArguments } from './stream-v
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function invalid(): never { throw new StreamProtocolError('Invalid Anthropic block association; its reservation remains charged.'); }
-interface Block { type: string; closed: boolean; text: string; id?: string; name?: string; initial?: Record<string, unknown>; partial?: string }
+interface Block { type: string; closed: boolean; text: string; thinking?: string; signature?: string; data?: string; id?: string; name?: string; initial?: Record<string, unknown>; partial?: string }
+
+export type CapturedAnthropicThinkingBlock =
+  | { type: 'thinking'; thinking: string; signature: string }
+  | { type: 'redacted_thinking'; data: string };
 
 /** Capture only: indexed blocks cannot borrow identities, arguments or closure. */
 export class AnthropicBlocks {
@@ -30,6 +34,11 @@ export class AnthropicBlocks {
     } else if (value.type === 'text') {
       if (typeof value.text !== 'string') invalid();
       block.text = value.text;
+    } else if (value.type === 'thinking') {
+      block.thinking = typeof value.thinking === 'string' ? value.thinking : '';
+      block.signature = typeof value.signature === 'string' ? value.signature : '';
+    } else if (value.type === 'redacted_thinking') {
+      block.data = typeof value.data === 'string' ? value.data : '';
     }
     this.blocks.set(key, block);
   }
@@ -40,15 +49,18 @@ export class AnthropicBlocks {
       if (Object.keys(block.initial!).length) invalid();
       block.partial = (block.partial ?? '') + value.partial_json;
     } else if (value.type === 'text_delta' && block.type === 'text' && typeof value.text === 'string') block.text += value.text;
-    else if (block.type === 'thinking' && (value.type === 'thinking_delta' && typeof value.thinking === 'string' ||
-        value.type === 'signature_delta' && typeof value.signature === 'string')) return;
-    else if (block.type === 'text' && value.type === 'citations_delta' && object(value.citation)) return;
+    else if (block.type === 'thinking' && value.type === 'thinking_delta' && typeof value.thinking === 'string') {
+      block.thinking = (block.thinking ?? '') + value.thinking;
+    } else if (block.type === 'thinking' && value.type === 'signature_delta' && typeof value.signature === 'string') {
+      block.signature = (block.signature ?? '') + value.signature;
+    } else if (block.type === 'text' && value.type === 'citations_delta' && object(value.citation)) return;
     else invalid();
   }
   stop(index: unknown): void { this.active(index).closed = true; }
-  result(reason: 'stop' | 'tool_use' | 'length' | 'error'): { content: string; toolCalls: ToolCall[]; truncatedToolCalls: boolean } {
+  result(reason: 'stop' | 'tool_use' | 'length' | 'error'): { content: string; toolCalls: ToolCall[]; truncatedToolCalls: boolean; thinkingBlocks: CapturedAnthropicThinkingBlock[] } {
     let content = '', truncatedToolCalls = false;
     const toolCalls: ToolCall[] = [];
+    const thinkingBlocks: CapturedAnthropicThinkingBlock[] = [];
     for (const [, block] of [...this.blocks].sort(([a], [b]) => a - b)) {
       if (block.type === 'tool_use' && reason === 'error' && block.partial !== undefined)
         parseCapturedToolArguments(block.partial, true);
@@ -65,8 +77,13 @@ export class AnthropicBlocks {
       } else {
         if (!block.closed) invalid();
         if (block.type === 'text') content += block.text;
+        else if (block.type === 'thinking' && block.signature) {
+          thinkingBlocks.push({ type: 'thinking', thinking: block.thinking ?? '', signature: block.signature });
+        } else if (block.type === 'redacted_thinking' && block.data) {
+          thinkingBlocks.push({ type: 'redacted_thinking', data: block.data });
+        }
       }
     }
-    return { content, toolCalls, truncatedToolCalls };
+    return { content, toolCalls, truncatedToolCalls, thinkingBlocks };
   }
 }
