@@ -315,6 +315,7 @@ export async function runHeadlessGoal(
               emit({ type: 'message', timestamp: isoNow(), data: { role: 'assistant', content: response.content } }, outputMode);
             }
           },
+          ...(resolvedProvider === 'anthropic' ? { onToken: () => {} } : {}),
           onToolStart: call => emit({ type: 'tool_call', timestamp: isoNow(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
           onToolResult: (call, toolResult) => emit({ type: 'tool_result', timestamp: isoNow(), data: { toolCallId: call.id, name: call.name, result: toolResult.result, isError: !!toolResult.isError } }, outputMode),
           onWarning: message => emit({ type: 'status', timestamp: isoNow(), data: { message } }, outputMode),

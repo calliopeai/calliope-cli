@@ -513,6 +513,8 @@ describe('headless `calliope goal` runner', () => {
         // Ensure failed round did not leave duplicate user prompts in history.
         const userCount = opts.messages.current.filter(m => m.role === 'user').length;
         expect(userCount).toBe(1);
+        // Anthropic headless runs must pass onToken so streaming lifts the 8,192 output cap.
+        expect(typeof opts.onToken).toBe('function');
         opts.messages.current.push({ role: 'assistant', content: `Finished ${GOAL_COMPLETE_MARKER}` });
         return { reason: 'completed', iterations: 2, totals: { inputTokens: 200, outputTokens: 100, cost: 0.02 } };
       },
