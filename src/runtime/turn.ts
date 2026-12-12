@@ -605,7 +605,10 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       } catch { await hostCallback('onWarning', () => options.onWarning?.('Tool output could not be saved. The tool has already finished and will not be repeated; use /tools to inspect any retained output.')); }
     }
     runlog.toolResult({ id: call.id, result: result.result, isError: !!result.isError, durationMs, ...(output ? { output: { id: output.record.id, hash: output.record.hash, truncated: output.record.truncated, saved: output.saved } } : {}) });
-    messages.current.push({ role: 'tool', toolCallId: call.id, content: contextResult(call, result, getModelContextLimit(currentRequest.provider, currentRequest.model), answeredQuestion) });
+    const toolMessageContent = !result.isError && !answeredQuestion && result.content
+      ? result.content
+      : contextResult(call, result, getModelContextLimit(currentRequest.provider, currentRequest.model), answeredQuestion);
+    messages.current.push({ role: 'tool', toolCallId: call.id, content: toolMessageContent });
     await checkpoint('active');
     throwIfCancelled(signal);
     if (answeredQuestion && options.onQuestionCommitted) {
