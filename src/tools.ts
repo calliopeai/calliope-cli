@@ -29,7 +29,7 @@ import { computeAnchorHash, anchorHashFooter } from './local-model.js';
 export const TOOLS: Tool[] = [
   {
     name: 'shell',
-    description: 'Execute a shell command and return the output. Use for running programs, git commands, file operations, etc.',
+    description: 'Run a shell command (builds, tests, git, programs). Prefer read_file/edit_file/write_file/list_files/grep for file work. Use timeout_ms (up to 600000) for slow commands and redirect stdio (</dev/null >/dev/null 2>&1 &) for background jobs.',
     parameters: {
       type: 'object',
       properties: {
@@ -37,19 +37,31 @@ export const TOOLS: Tool[] = [
           type: 'string',
           description: 'The shell command to execute',
         },
+        timeout_ms: {
+          type: 'number',
+          description: 'Timeout in ms (default 120000, max 600000).',
+        },
       },
       required: ['command'],
     },
   },
   {
     name: 'read_file',
-    description: 'Read the contents of a file',
+    description: 'Read a text file (start_line/end_line) or image (png/jpg/gif/webp). Prefer this over shell cat/sed.',
     parameters: {
       type: 'object',
       properties: {
         path: {
           type: 'string',
-          description: 'The path to the file to read',
+          description: 'Path to file',
+        },
+        start_line: {
+          type: 'number',
+          description: 'Start line (1-based)',
+        },
+        end_line: {
+          type: 'number',
+          description: 'End line (inclusive)',
         },
       },
       required: ['path'],
@@ -211,7 +223,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'edit_file',
-    description: 'Edit a file by replacing an exact string. Prefer this over write_file for modifications. Fails if old_string is not found or appears multiple times (use replace_all for intentional multi-replace).',
+    description: 'Edit a file by replacing an exact string. Prefer over write_file; pass edits[] for atomic multi-hunk edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -231,8 +243,21 @@ export const TOOLS: Tool[] = [
           type: 'boolean',
           description: 'If true, replace all occurrences. If false (default), fails when multiple matches exist.',
         },
+        edits: {
+          type: 'array',
+          description: 'Atomic list of { old_string, new_string, replace_all? } edits',
+          items: {
+            type: 'object',
+            properties: {
+              old_string: { type: 'string' },
+              new_string: { type: 'string' },
+              replace_all: { type: 'boolean' },
+            },
+            required: ['old_string', 'new_string'],
+          },
+        },
       },
-      required: ['path', 'old_string', 'new_string'],
+      required: ['path'],
     },
   },
   {
@@ -460,7 +485,7 @@ export function checkToolBoundary(call: ToolCall, cwd: string): { layer: 'scope'
 export async function executeTool(
   toolCall: ToolCall,
   cwd: string,
-  timeout = 60000,
+  timeout = 120000,
   onOutput?: (chunk: string) => void,
   options?: ExecuteToolOptions
 ): Promise<ToolResult> {
@@ -537,7 +562,10 @@ export async function executeTool(
         if (typeof args.command !== 'string') {
           return { toolCallId: id, result: 'Error: command must be a string', isError: true };
         }
-        result = await executeShell(args.command, cwd, timeout, onOutput, signal);
+        const requestedTimeout = typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms) && args.timeout_ms > 0
+          ? Math.min(Math.max(Math.round(args.timeout_ms), 1000), 600_000)
+          : timeout;
+        result = await executeShell(args.command, cwd, requestedTimeout, onOutput, signal);
         break;
       }
 
@@ -545,7 +573,21 @@ export async function executeTool(
         if (typeof args.path !== 'string') {
           return { toolCallId: id, result: 'Error: path must be a string', isError: true };
         }
-        result = await readFile(args.path, cwd, options?.appendAnchorHash === true, options?.fs);
+        const imageMediaType = getImageMediaType(args.path);
+        if (imageMediaType && !options?.fs?.readTextFile) {
+          const imagePayload = readImageFile(args.path, cwd, imageMediaType);
+          return {
+            toolCallId: id,
+            result: imagePayload.summary,
+            content: [
+              { type: 'text', text: imagePayload.summary },
+              { type: 'image', mediaType: imageMediaType, data: imagePayload.base64 },
+            ],
+          };
+        }
+        const startLine = typeof args.start_line === 'number' && Number.isFinite(args.start_line) ? Math.floor(args.start_line) : undefined;
+        const endLine = typeof args.end_line === 'number' && Number.isFinite(args.end_line) ? Math.floor(args.end_line) : undefined;
+        result = await readFile(args.path, cwd, options?.appendAnchorHash === true, options?.fs, startLine, endLine);
         break;
       }
 
@@ -779,16 +821,31 @@ export async function executeTool(
         if (typeof args.path !== 'string') {
           return { toolCallId: id, result: 'Error: path must be a string', isError: true };
         }
-        if (typeof args.old_string !== 'string') {
-          return { toolCallId: id, result: 'Error: old_string must be a string', isError: true };
-        }
-        if (typeof args.new_string !== 'string') {
-          return { toolCallId: id, result: 'Error: new_string must be a string', isError: true };
-        }
-        const replaceAll = args.replace_all === true;
         // anchor_hash is optional and accepted from any caller; it is only
         // advertised in the simplified local schema (feature 4).
         const anchorHash = typeof args.anchor_hash === 'string' ? args.anchor_hash : undefined;
+        if (Array.isArray(args.edits)) {
+          if (args.edits.length === 0) {
+            return { toolCallId: id, result: 'Error: edits array must contain at least one edit', isError: true };
+          }
+          const hunks: Array<{ oldString: string; newString: string; replaceAll: boolean }> = [];
+          for (let i = 0; i < args.edits.length; i++) {
+            const item = args.edits[i] as Record<string, unknown> | undefined;
+            if (!item || typeof item.old_string !== 'string' || typeof item.new_string !== 'string') {
+              return { toolCallId: id, result: `Error: edits[${i}] must have string old_string and new_string`, isError: true };
+            }
+            hunks.push({ oldString: item.old_string, newString: item.new_string, replaceAll: item.replace_all === true });
+          }
+          result = await editFileBatch(args.path, hunks, cwd, anchorHash, options?.fs);
+          break;
+        }
+        if (typeof args.old_string !== 'string') {
+          return { toolCallId: id, result: 'Error: old_string must be a string (or provide edits[])', isError: true };
+        }
+        if (typeof args.new_string !== 'string') {
+          return { toolCallId: id, result: 'Error: new_string must be a string (or provide edits[])', isError: true };
+        }
+        const replaceAll = args.replace_all === true;
         result = await editFile(args.path, args.old_string, args.new_string, replaceAll, cwd, anchorHash, options?.fs);
         break;
       }
@@ -1028,6 +1085,18 @@ function validateShellPaths(command: string, cwd: string): string | null {
 /**
  * Execute a shell command
  */
+function truncateShellOutput(text: string, maxHead = 8_000, maxTail = 20_000): { text: string; truncated: boolean } {
+  const maxTotal = maxHead + maxTail;
+  if (text.length <= maxTotal) return { text, truncated: false };
+  const head = text.slice(0, maxHead);
+  const tail = text.slice(-maxTail);
+  const omitted = text.length - maxHead - maxTail;
+  return {
+    text: `${head}\n\n[... ${omitted} chars omitted; showing first ${head.length} and last ${tail.length} chars ...]\n\n${tail}`,
+    truncated: true,
+  };
+}
+
 async function executeShell(command: string, cwd: string, timeout: number, onOutput?: (chunk: string) => void, signal?: AbortSignal): Promise<string> {
   throwIfCancelled(signal);
   // Check against blocked command patterns using normalized matching (#60)
@@ -1075,83 +1144,169 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
     });
 
     // Shell tool output is transparent — same format as unsandboxed execution
-    let output = result.stdout + (result.stderr ? `\nstderr: ${result.stderr}` : '');
+    const rawOutput = result.stdout + (result.stderr ? `\nstderr: ${result.stderr}` : '');
+    const bounded = truncateShellOutput(rawOutput);
+    let output = bounded.text;
+    if (bounded.truncated) {
+      output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
+    }
 
     if (result.exitCode !== 0) {
-      return `Exit code ${result.exitCode}\n${output}`;
+      const offlineHint = !networkEnabled && /ENOTFOUND|EAI_AGAIN|Could not resolve host|Temporary failure in name resolution|network is unreachable|listen EPERM|connect EPERM|EPERM.*(?:127\.0\.0\.1|localhost|::1)/i.test(rawOutput)
+        ? '\n\n[Note: Shell network and socket access is disabled in sandbox mode (set CALLIOPE_SHELL_NETWORK=1 to enable). Do not retry socket bind/network install loops or run rm -rf node_modules; test in-process or mock network calls instead.]'
+        : '';
+      return `Exit code ${result.exitCode}\n${output}${offlineHint}`;
     }
     return output || '(no output)';
   }
 
   // Fallback: unsandboxed execution
-  const MAX_OUTPUT_SIZE = 50000; // 50K chars max output
+  // Keep head + tail when output is large so failure tracebacks at the end are
+  // never lost while preventing huge compiler logs from bloating context.
+  const MAX_HEAD_CHARS = 8_000;
+  const MAX_TAIL_CHARS = 20_000;
+  const MAX_OUTPUT_SIZE = MAX_HEAD_CHARS + MAX_TAIL_CHARS;
+
+  const makeBoundedBuffer = () => {
+    let head = '';
+    let tail = '';
+    let totalChars = 0;
+    let truncated = false;
+    return {
+      append(chunk: string) {
+        totalChars += chunk.length;
+        if (!truncated) {
+          if (head.length + chunk.length <= MAX_OUTPUT_SIZE) {
+            head += chunk;
+            return;
+          }
+          const combined = head + chunk;
+          head = combined.slice(0, MAX_HEAD_CHARS);
+          tail = combined.slice(-MAX_TAIL_CHARS);
+          truncated = true;
+        } else {
+          tail = (tail + chunk).slice(-MAX_TAIL_CHARS);
+        }
+      },
+      render() {
+        if (!truncated) return head;
+        const omitted = Math.max(0, totalChars - head.length - tail.length);
+        return `${head}\n\n[... ${omitted} chars omitted; showing first ${head.length} and last ${tail.length} chars ...]\n\n${tail}`;
+      },
+      isTruncated() { return truncated; },
+    };
+  };
 
   return new Promise((resolve, reject) => {
     const proc = spawn('bash', ['-c', command], {
       cwd,
       detached: detachedProcess,
-      env: { ...process.env, TERM: 'dumb' },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      // Prevent interactive prompts (apt/tzdata debconf, git credential prompts, pip)
+      // from hanging until timeout when no TTY is attached.
+      env: {
+        DEBIAN_FRONTEND: 'noninteractive',
+        GIT_TERMINAL_PROMPT: '0',
+        PIP_NO_INPUT: '1',
+        ...process.env,
+        TERM: 'dumb',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     const stopped = bindProcessCancellation(proc, signal);
-    let stdout = '';
-    let stderr = '';
-    let stdoutTruncated = false;
-    let stderrTruncated = false;
+    const stdoutBuf = makeBoundedBuffer();
+    const stderrBuf = makeBoundedBuffer();
 
     proc.stdout.on('data', (data) => {
       const chunk = data.toString();
       if (onOutput) onOutput(chunk);
-      if (!stdoutTruncated) {
-        stdout += chunk;
-        if (stdout.length > MAX_OUTPUT_SIZE) {
-          stdout = stdout.slice(0, MAX_OUTPUT_SIZE);
-          stdoutTruncated = true;
-        }
-      }
+      stdoutBuf.append(chunk);
     });
 
     proc.stderr.on('data', (data) => {
       const chunk = data.toString();
       if (onOutput) onOutput(chunk);
-      if (!stderrTruncated) {
-        stderr += chunk;
-        if (stderr.length > MAX_OUTPUT_SIZE) {
-          stderr = stderr.slice(0, MAX_OUTPUT_SIZE);
-          stderrTruncated = true;
-        }
-      }
+      stderrBuf.append(chunk);
     });
 
+    let settled = false;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = async (code: number | null, detachedBg = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      if (!detachedBg) {
+        await stopped;
+      } else {
+        proc.stdout?.removeAllListeners('data');
+        proc.stderr?.removeAllListeners('data');
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+        proc.unref?.();
+      }
+      const stdout = stdoutBuf.render();
+      const stderr = stderrBuf.render();
+      let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
+
+      if (stdoutBuf.isTruncated() || stderrBuf.isTruncated()) {
+        output += '\n\n[Output truncated to head+tail. Use head/tail/grep to inspect specific sections.]';
+      }
+      if (detachedBg) {
+        output += '\n\n[Note: Shell exited while a background process kept stdout/stderr open. For background jobs, redirect stdio (</dev/null >/dev/null 2>&1 &).]';
+      }
+
+      if (code !== 0 && code !== null) {
+        resolve(`Exit code ${code}\n${output}`);
+      } else {
+        resolve(output || '(no output)');
+      }
+    };
+
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       try {
         if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGTERM');
         else proc.kill('SIGTERM');
       } catch {
         try { proc.kill('SIGTERM'); } catch { /* already dead */ }
       }
-      reject(new Error('Command timed out'));
+      const killTimer = setTimeout(() => {
+        try {
+          if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGKILL');
+          else proc.kill('SIGKILL');
+        } catch { /* already dead */ }
+      }, 2000);
+      killTimer.unref?.();
+      const partialOut = stdoutBuf.render().slice(-4000);
+      const partialErr = stderrBuf.render().slice(-2000);
+      const partialParts: string[] = [];
+      if (partialOut.trim()) partialParts.push(`Partial stdout (tail):\n${partialOut}`);
+      if (partialErr.trim()) partialParts.push(`Partial stderr (tail):\n${partialErr}`);
+      const partialSuffix = partialParts.length ? `\n\n${partialParts.join('\n\n')}` : '';
+      reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands)${partialSuffix}`));
     }, timeout);
 
-    proc.on('close', async (code) => {
-      clearTimeout(timer);
-      await stopped;
-      let output = stdout + (stderr ? `\nstderr: ${stderr}` : '');
+    proc.on('exit', (code) => {
+      if (settled) return;
+      // If a backgrounded grandchild keeps stdout/stderr open, 'close' won't fire
+      // until that grandchild exits. Allow a brief drain window, then resolve cleanly.
+      exitDrainTimer = setTimeout(() => { void finish(code, true); }, 300);
+      exitDrainTimer.unref?.();
+    });
 
-      if (stdoutTruncated || stderrTruncated) {
-        output += '\n\n[Output truncated at 50K chars. Use head/tail/grep to filter.]';
-      }
-
-      if (code !== 0) {
-        resolve(`Exit code ${code}\n${output}`);
-      } else {
-        resolve(output || '(no output)');
-      }
+    proc.on('close', (code) => {
+      void finish(code, false);
     });
 
     proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       reject(err);
     });
   });
@@ -1164,7 +1319,54 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
  * is appended so the model can echo it back on a subsequent anchored edit_file
  * (stale-view protection, feature 4).
  */
-async function readFile(filePath: string, cwd: string, appendAnchorHash = false, fsDelegate?: FsDelegate): Promise<string> {
+type SupportedImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+
+const IMAGE_EXT_TO_MEDIA: Record<string, SupportedImageMediaType> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+};
+
+const MAX_IMAGE_READ_BYTES = 5 * 1024 * 1024;
+
+function getImageMediaType(filePath: string): SupportedImageMediaType | undefined {
+  return IMAGE_EXT_TO_MEDIA[path.extname(filePath).toLowerCase()];
+}
+
+function readImageFile(
+  filePath: string,
+  cwd: string,
+  mediaType: SupportedImageMediaType,
+): { summary: string; base64: string } {
+  const absPath = validatePath(filePath, cwd);
+  if (!fs.existsSync(absPath)) {
+    throw new Error(`File not found: ${absPath}`);
+  }
+  const stats = fs.statSync(absPath);
+  if (stats.isDirectory()) {
+    throw new Error(`Path is a directory: ${absPath}`);
+  }
+  if (stats.size > MAX_IMAGE_READ_BYTES) {
+    throw new Error(`Image file too large (${Math.round(stats.size / 1024)}KB). Max 5MB.`);
+  }
+  const base64 = fs.readFileSync(absPath).toString('base64');
+  const kb = Math.max(1, Math.round(stats.size / 1024));
+  return {
+    summary: `[image: ${filePath} (${mediaType}, ${kb}KB)]`,
+    base64,
+  };
+}
+
+async function readFile(
+  filePath: string,
+  cwd: string,
+  appendAnchorHash = false,
+  fsDelegate?: FsDelegate,
+  startLine?: number,
+  endLine?: number,
+): Promise<string> {
   const absPath = validatePath(filePath, cwd);
 
   let content: string;
@@ -1191,13 +1393,31 @@ async function readFile(filePath: string, cwd: string, appendAnchorHash = false,
     content = fs.readFileSync(absPath, 'utf-8');
   }
 
+  const lines = content.split('\n');
+  const totalLines = lines.length;
+  if (startLine !== undefined || endLine !== undefined) {
+    const from = Math.max(1, startLine ?? 1);
+    const to = Math.min(totalLines, endLine ?? totalLines);
+    const sliced = from <= to ? lines.slice(from - 1, to).join('\n') : '';
+    const header = `[file: ${filePath} — lines ${from}-${to} of ${totalLines}]\n${'─'.repeat(40)}`;
+    const footer = appendAnchorHash ? anchorHashFooter(computeAnchorHash(content)) : '';
+    return `${header}\n${sliced}${footer}`;
+  }
+
   // Inline file preview header (#119). The header carries the line count;
   // the full content follows once — no preview/footer, those duplicated the
   // first 20 lines on every read and cost ~20% extra tokens on short files.
-  const totalLines = content.split('\n').length;
   const header = `[file: ${filePath} \u2014 ${totalLines} line${totalLines !== 1 ? 's' : ''}]\n${'─'.repeat(40)}`;
-
   const footer = appendAnchorHash ? anchorHashFooter(computeAnchorHash(content)) : '';
+
+  const MAX_FULL_READ_CHARS = 80_000;
+  if (content.length > MAX_FULL_READ_CHARS) {
+    const head = content.slice(0, 30_000);
+    const tail = content.slice(-15_000);
+    const omitted = content.length - head.length - tail.length;
+    return `${header}\n${head}\n\n[... ${omitted} chars omitted from ${totalLines}-line file; pass start_line and end_line to read specific sections ...]\n\n${tail}${footer}`;
+  }
+
   return `${header}\n${content}${footer}`;
 }
 
@@ -1757,12 +1977,47 @@ async function editFile(
     return `${header}\n${diffParts.join('\n')}`;
   };
 
+  const findOccurrenceLines = (text: string, needle: string): number[] => {
+    if (!needle) return [];
+    const lines: number[] = [];
+    let pos = 0;
+    while ((pos = text.indexOf(needle, pos)) !== -1) {
+      let lineNo = 1;
+      for (let i = 0; i < pos; i++) {
+        if (text.charCodeAt(i) === 10) lineNo++;
+      }
+      lines.push(lineNo);
+      pos += needle.length;
+      if (lines.length >= 10) break;
+    }
+    return lines;
+  };
+
+  const diagnoseNotFound = (text: string, needle: string): string => {
+    const firstNonEmpty = needle.split('\n').map(l => l.trim()).find(l => l.length > 0);
+    if (!firstNonEmpty) return '';
+    const fileLines = text.split('\n');
+    const matches: string[] = [];
+    for (let i = 0; i < fileLines.length; i++) {
+      if (fileLines[i]!.trim().includes(firstNonEmpty)) {
+        const start = Math.max(0, i - 1);
+        const end = Math.min(fileLines.length, i + 2);
+        const snippet = fileLines.slice(start, end).map((l, idx) => `  ${start + idx + 1}: ${l}`).join('\n');
+        matches.push(snippet);
+        if (matches.length >= 2) break;
+      }
+    }
+    if (matches.length === 0) return '';
+    return `\nClosest matching lines in ${filePath} (check indentation/whitespace or re-read):\n${matches.join('\n  ---\n')}`;
+  };
+
   if (replaceAll) {
-    const updated = content.replaceAll(oldString, newString);
     const count = (content.split(oldString).length - 1);
     if (count === 0) {
-      throw new Error(`old_string not found in file: ${absPath}`);
+      throw new Error(`old_string not found in file: ${absPath}${diagnoseNotFound(content, oldString)}`);
     }
+    // Callback form avoids JS String.prototype.replace interpreting $&, $1, $$ in newString.
+    const updated = content.replaceAll(oldString, () => newString);
     await writeUpdated(updated);
     return buildEditDiff(oldString, newString, filePath, count);
   }
@@ -1770,17 +2025,131 @@ async function editFile(
   // Count occurrences
   const occurrences = content.split(oldString).length - 1;
   if (occurrences === 0) {
-    throw new Error(`old_string not found in file: ${absPath}`);
+    throw new Error(`old_string not found in file: ${absPath}${diagnoseNotFound(content, oldString)}`);
   }
   if (occurrences > 1) {
+    const matchLines = findOccurrenceLines(content, oldString);
+    const lineNote = matchLines.length ? ` (at lines ${matchLines.join(', ')})` : '';
     throw new Error(
-      `old_string matches ${occurrences} occurrences — use replace_all: true or make it more specific`,
+      `old_string matches ${occurrences} occurrences${lineNote} — use replace_all: true or make it more specific`,
     );
   }
 
-  const updated = content.replace(oldString, newString);
+  // Callback form avoids JS String.prototype.replace interpreting $&, $1, $$ in newString.
+  const updated = content.replace(oldString, () => newString);
   await writeUpdated(updated);
   return buildEditDiff(oldString, newString, filePath, 1);
+}
+
+/**
+ * Apply multiple non-overlapping exact-string replacements to a file atomically.
+ * Validates every hunk against the original content before modifying disk.
+ */
+async function editFileBatch(
+  filePath: string,
+  hunks: Array<{ oldString: string; newString: string; replaceAll: boolean }>,
+  cwd: string,
+  anchorHash?: string,
+  fsDelegate?: FsDelegate,
+): Promise<string> {
+  const absPath = validatePath(filePath, cwd);
+
+  let content: string;
+  if (fsDelegate?.readTextFile) {
+    content = await fsDelegate.readTextFile(absPath);
+  } else {
+    if (!fs.existsSync(absPath)) throw new Error(`File not found: ${absPath}`);
+    const stats = fs.statSync(absPath);
+    if (stats.isDirectory()) throw new Error(`Path is a directory: ${absPath}`);
+    content = fs.readFileSync(absPath, 'utf-8');
+  }
+
+  if (anchorHash !== undefined) {
+    const currentHash = computeAnchorHash(content);
+    if (anchorHash !== currentHash) {
+      throw new Error(
+        `anchor_hash mismatch: file has changed since you read it (you sent "${anchorHash}", current is "${currentHash}"). Re-read ${filePath} before editing.`,
+      );
+    }
+  }
+
+  const lineOf = (pos: number): number => {
+    let lineNo = 1;
+    for (let i = 0; i < pos; i++) {
+      if (content.charCodeAt(i) === 10) lineNo++;
+    }
+    return lineNo;
+  };
+
+  const diagnose = (needle: string): string => {
+    const first = needle.split('\n').map(l => l.trim()).find(l => l.length > 0);
+    if (!first) return '';
+    const fileLines = content.split('\n');
+    for (let i = 0; i < fileLines.length; i++) {
+      if (fileLines[i]!.trim().includes(first)) {
+        const start = Math.max(0, i - 1);
+        const end = Math.min(fileLines.length, i + 2);
+        return ` (closest: lines ${start + 1}-${end}: ${fileLines.slice(start, end).map(l => l.trim()).join(' | ')})`;
+      }
+    }
+    return '';
+  };
+
+  interface Span { start: number; end: number; newString: string; hunkIndex: number }
+  const spans: Span[] = [];
+  const errors: string[] = [];
+
+  for (let i = 0; i < hunks.length; i++) {
+    const { oldString, newString, replaceAll } = hunks[i]!;
+    if (!oldString) {
+      errors.push(`edits[${i}]: old_string must not be empty`);
+      continue;
+    }
+    const positions: number[] = [];
+    let pos = 0;
+    while ((pos = content.indexOf(oldString, pos)) !== -1) {
+      positions.push(pos);
+      pos += oldString.length;
+    }
+    if (positions.length === 0) {
+      errors.push(`edits[${i}]: old_string not found${diagnose(oldString)}`);
+    } else if (positions.length > 1 && !replaceAll) {
+      const lines = positions.slice(0, 10).map(lineOf);
+      errors.push(`edits[${i}]: matches ${positions.length} occurrences (at lines ${lines.join(', ')}) — use replace_all: true or make old_string more specific`);
+    } else {
+      for (const p of positions) {
+        spans.push({ start: p, end: p + oldString.length, newString, hunkIndex: i });
+      }
+    }
+  }
+
+  // Sort spans by start ascending and check for overlaps
+  spans.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < spans.length; i++) {
+    if (spans[i]!.start < spans[i - 1]!.end) {
+      errors.push(`edits[${spans[i - 1]!.hunkIndex}] and edits[${spans[i]!.hunkIndex}] overlap; combine them into one edit`);
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`Atomic edit_file aborted (no changes written to ${filePath}):\n- ${errors.join('\n- ')}`);
+  }
+
+  // Apply from back to front so earlier offsets remain exact (and never interpret $&, $1, $$)
+  let updated = content;
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const s = spans[i]!;
+    updated = updated.slice(0, s.start) + s.newString + updated.slice(s.end);
+  }
+
+  if (fsDelegate?.writeTextFile) {
+    await fsDelegate.writeTextFile(absPath, updated);
+  } else {
+    fs.writeFileSync(absPath, updated);
+  }
+
+  const label = spans.length === 1 ? '1 replacement' : `${spans.length} replacements across ${hunks.length} edit${hunks.length === 1 ? '' : 's'}`;
+  return `[edited: ${filePath} — applied ${label}]`;
 }
 
 /**

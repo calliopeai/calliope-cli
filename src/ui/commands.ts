@@ -35,6 +35,13 @@ import type { ModelInfo } from '../model-detection.js';
 import type { Session } from '../storage.js';
 import type { UIMessage, SessionStats, ThinkingState, ConversationSnapshot } from './types.js';
 import { formatHelp, suggestSimilarCommands } from './help.js';
+import {
+  GOAL_COMPLETE_MARKER,
+  GOAL_REPL_USAGE,
+  formatGoalStartSummary,
+  parseGoalCommand,
+  type GoalRunOptions,
+} from '../goal-mode.js';
 
 // ============================================================================
 // Command registry
@@ -89,6 +96,7 @@ export const COMMAND_NAMES = [
   '/setup',
   '/trust',
   '/cost',
+  '/goal',
   '/loop',
   '/restore',
   '/debug',
@@ -161,6 +169,7 @@ export interface CommandContext {
   addMessage: (type: UIMessage['type'], content: string) => void;
   estimateContextTokens: () => number;
   runLoop: (prompt: string, maxIter: number, completionPromise?: string) => void;
+  runGoal?: (goal: string, options: GoalRunOptions) => void;
   cancelActiveTurn?: () => void;
   startFleetPolling: () => void;
   openProviderPicker?: () => void | Promise<void>;
@@ -674,6 +683,59 @@ Available keys:
     case '/setup':
       ctx.addMessage('system', 'Run `calliope --setup` to reconfigure.');
       break;
+
+    case '/goal': {
+      const rawGoalArgs = cmd.trim().slice(parts[0]!.length).trim();
+      const parsed = parseGoalCommand(rawGoalArgs);
+
+      if (parsed.kind === 'stop') {
+        if (ctx.loopActive) {
+          ctx.loopCancelledRef.current = true;
+          ctx.cancelActiveTurn?.();
+          ctx.setLoopActive(false);
+          ctx.addMessage('system', 'Goal cancelled');
+        } else {
+          ctx.addMessage('system', 'No active goal to cancel');
+        }
+        break;
+      }
+
+      if (parsed.kind === 'error') {
+        ctx.addMessage('error', parsed.message);
+        break;
+      }
+
+      if (parsed.kind === 'empty') {
+        ctx.addMessage('system', GOAL_REPL_USAGE);
+        break;
+      }
+
+      if (ctx.loopActive) {
+        ctx.addMessage('system', 'A goal or loop is already running. Use /goal stop to stop it first.');
+        break;
+      }
+
+      if (ctx.isProcessing) {
+        ctx.addMessage('system', 'A turn is already running. Cancel it before starting a goal.');
+        break;
+      }
+
+      ctx.setLoopActive(true);
+      ctx.setLoopPrompt(parsed.goal);
+      ctx.setLoopMaxIterations(parsed.options.maxRounds);
+      ctx.setLoopCompletionPromise(GOAL_COMPLETE_MARKER);
+      ctx.setLoopIteration(0);
+      ctx.loopCancelledRef.current = false;
+
+      ctx.addMessage('system', formatGoalStartSummary(parsed.goal, parsed.options));
+
+      if (ctx.runGoal) {
+        ctx.runGoal(parsed.goal, parsed.options);
+      } else {
+        ctx.runLoop(parsed.goal, parsed.options.maxRounds, GOAL_COMPLETE_MARKER);
+      }
+      break;
+    }
 
     case '/loop': {
       // /loop stop absorbs the old /cancel-loop, /breakloop, /stop

@@ -21,7 +21,7 @@ const EXPECTED_COMMANDS = [
   '/undo', '/rewind', '/export', '/import', '/branch', '/checkout', '/diff', '/replay', '/resume', '/new', '/sessions', '/compact',
   '/scope', '/memory', '/trust', '/restore',
   '/mcp', '/skills',
-  '/config', '/setup', '/cost', '/loop', '/debug',
+  '/config', '/setup', '/cost', '/goal', '/loop', '/debug',
   '/fleet',
 ].sort();
 
@@ -33,7 +33,7 @@ const EXPECTED_COMPLETION_ROOTS = [
   '/undo', '/rewind', '/export', '/import', '/branch', '/checkout', '/diff', '/replay', '/resume', '/new', '/sessions', '/compact',
   '/scope', '/memory', '/trust', '/restore',
   '/mcp', '/skills',
-  '/config', '/setup', '/cost', '/loop', '/debug',
+  '/config', '/setup', '/cost', '/goal', '/loop', '/debug',
 ].sort();
 
 function completionRoots(): string[] {

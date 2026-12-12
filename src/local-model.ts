@@ -117,7 +117,11 @@ interface SchemaProperty {
   type: string;
   description?: string;
   enum?: string[];
-  items?: { type: string };
+  items?: {
+    type: string;
+    properties?: Record<string, { type: string; description?: string }>;
+    required?: string[];
+  };
 }
 
 function simplifyProperty(prop: SchemaProperty): SchemaProperty {
@@ -143,19 +147,24 @@ function simplifyProperty(prop: SchemaProperty): SchemaProperty {
 export function simplifyToolForLocal(tool: Tool): Tool {
   const properties: Record<string, SchemaProperty> = {};
   for (const [key, prop] of Object.entries(tool.parameters.properties)) {
+    // Keep local-model edit_file strictly flat (omit nested edits[] array).
+    if (tool.name === 'edit_file' && key === 'edits') continue;
     properties[key] = simplifyProperty(prop as SchemaProperty);
   }
   // Advertise the stale-view guard to local models on edit_file only.
   if (tool.name === 'edit_file') {
     properties[ANCHOR_HASH_KEY] = { ...ANCHOR_HASH_PROPERTY };
   }
+  const required = tool.name === 'edit_file'
+    ? ['path', 'old_string', 'new_string']
+    : tool.parameters.required;
   return {
     name: tool.name,
     description: firstSentence(tool.description, TOOL_DESC_CAP),
     parameters: {
       type: 'object',
       properties: properties as Tool['parameters']['properties'],
-      ...(tool.parameters.required ? { required: tool.parameters.required } : {}),
+      ...(required ? { required } : {}),
     },
   };
 }

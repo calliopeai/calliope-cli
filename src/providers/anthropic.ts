@@ -1,4 +1,4 @@
-import { AnthropicBlocks } from './anthropic-blocks.js';
+import { AnthropicBlocks, type CapturedAnthropicThinkingBlock } from './anthropic-blocks.js';
 import { assertToolArgumentObject, assertAnthropicTerminalResponse, assertAnthropicInputUsage, assertTerminalReason } from './stream-validation.js';
 import { StreamFramingWitness } from './stream-framing.js';
 /**
@@ -50,7 +50,7 @@ function toAnthropicContent(content: MessageContent): Anthropic.MessageParam['co
  * the dated -20250514 ids, Claude 3.x) do not, so we omit the parameter for
  * them to avoid a 400.
  */
-function supportsAdaptiveThinking(model: string): boolean {
+export function supportsAdaptiveThinking(model: string): boolean {
   const discovered = getDiscoveredModels('anthropic')?.find(m => m.id === model || m.aliases?.includes(model));
   if (discovered?.capabilities?.adaptiveThinking !== undefined) return discovered.capabilities.adaptiveThinking;
   const m = model.toLowerCase();
@@ -69,6 +69,46 @@ export function assertAnthropicEffort(model:string,effort:AdapterLimits['reasoni
   }
 }
 
+const DEFAULT_ANTHROPIC_STREAM_MAX_TOKENS = 16384;
+
+function resolveAnthropicStreamMaxCap(): number {
+  const raw = Number(process.env.CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS);
+  return Number.isSafeInteger(raw) && raw >= 1024 ? raw : DEFAULT_ANTHROPIC_STREAM_MAX_TOKENS;
+}
+
+function resolveDefaultAnthropicEffort(model: string, limits?: AdapterLimits): AdapterLimits['reasoningEffort'] {
+  if (limits?.reasoningEffort !== undefined) return limits.reasoningEffort;
+  if (limits?.bounded || !supportsAdaptiveThinking(model)) return undefined;
+  const discovered = getDiscoveredModels('anthropic')?.find(m => m.id === model || m.aliases?.includes(model));
+  const supported = discovered?.reasoningEfforts;
+  if (!supported?.length) return undefined;
+  const envVal = process.env.CALLIOPE_ANTHROPIC_DEFAULT_EFFORT?.trim().toLowerCase();
+  if (envVal === 'none' || envVal === 'off') return undefined;
+  if (envVal && isReasoningEffort(envVal)) return supported.includes(envVal) ? envVal : undefined;
+  if (supported.includes('low')) return 'low';
+  if (supported.includes('medium')) return 'medium';
+  return undefined;
+}
+
+function extractAnthropicThinkingBlocks(m: Message): CapturedAnthropicThinkingBlock[] {
+  if (m.role !== 'assistant' || !m.providerMetadata) return [];
+  const origin = m.providerMetadata.calliopeRouting as { provider?: unknown } | undefined;
+  if (typeof origin?.provider === 'string' && origin.provider !== 'anthropic') return [];
+  const raw = (m.providerMetadata.anthropic as { thinkingBlocks?: unknown } | undefined)?.thinkingBlocks;
+  if (!Array.isArray(raw)) return [];
+  const valid: CapturedAnthropicThinkingBlock[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const b = item as Record<string, unknown>;
+    if (b.type === 'thinking' && typeof b.thinking === 'string' && typeof b.signature === 'string' && b.signature.length > 0) {
+      valid.push({ type: 'thinking', thinking: b.thinking, signature: b.signature });
+    } else if (b.type === 'redacted_thinking' && typeof b.data === 'string' && b.data.length > 0) {
+      valid.push({ type: 'redacted_thinking', data: b.data });
+    }
+  }
+  return valid;
+}
+
 function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,streaming:boolean,limits?:AdapterLimits):Anthropic.MessageCreateParamsNonStreaming {
   assertAnthropicEffort(model,limits?.reasoningEffort);
   // Extract system message
@@ -76,9 +116,12 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
   const chatMessages = messages.filter(m => m.role !== 'system');
 
   // Adaptive thinking improves agentic/coding quality on the models that support it (#147).
-  const thinking = supportsAdaptiveThinking(model)
+  // Allow one-shot suppression on non-bounded recovery turns after pure-thinking length exhaustion.
+  const suppressThinking = Boolean(limits?.disableThinking && !limits?.bounded);
+  const thinking = !suppressThinking && supportsAdaptiveThinking(model)
     ? { type: 'adaptive' as const }
     : undefined;
+  const effort = suppressThinking ? undefined : resolveDefaultAnthropicEffort(model, limits);
 
   // Convert to Anthropic format
   const anthropicMessages = chatMessages.map(m => {
@@ -88,10 +131,14 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
         content: [{
           type: 'tool_result' as const,
           tool_use_id: m.toolCallId || '',
-          content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          content: typeof m.content === 'string'
+            ? m.content
+            : toAnthropicContent(m.content) as Anthropic.ToolResultBlockParam['content'],
         }],
       };
     }
+
+    const savedThinking = thinking ? extractAnthropicThinkingBlocks(m) : [];
 
     if (m.toolCalls && m.toolCalls.length > 0) {
       const textContent = typeof m.content === 'string' ? m.content :
@@ -99,6 +146,7 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
       return {
         role: 'assistant' as const,
         content: [
+          ...savedThinking,
           ...(textContent ? [{ type: 'text' as const, text: textContent }] : []),
           ...m.toolCalls.map(tc => ({
             type: 'tool_use' as const,
@@ -119,6 +167,15 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     }
 
     const content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+    if (m.role === 'assistant' && savedThinking.length > 0) {
+      return {
+        role: 'assistant' as const,
+        content: [
+          ...savedThinking,
+          ...(content ? [{ type: 'text' as const, text: content }] : []),
+        ],
+      };
+    }
     return {
       role: m.role as 'user' | 'assistant',
       // Anthropic requires non-empty content for all non-final messages
@@ -159,9 +216,14 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     }
   }
 
-  // Calculate dynamic max_tokens based on available context space
-  const dynamicMaxTokens = calculateMaxTokens('anthropic', model, messages, tools, limits?.maxOutputTokens, streaming);
-  debugLog(`Anthropic request: model=${model}, max_tokens=${dynamicMaxTokens}`);
+  // Calculate dynamic max_tokens based on available context space.
+  // Cap default streaming max_tokens so adaptive-thinking models with 128k output limits
+  // do not spend 15-30+ minutes thinking on a single turn when no explicit cap was requested.
+  const effectiveMaxOutput = limits?.maxOutputTokens !== undefined
+    ? limits.maxOutputTokens
+    : (streaming ? resolveAnthropicStreamMaxCap() : undefined);
+  const dynamicMaxTokens = calculateMaxTokens('anthropic', model, messages, tools, effectiveMaxOutput, streaming);
+  debugLog(`Anthropic request: model=${model}, max_tokens=${dynamicMaxTokens}${effort ? `, effort=${effort}` : ''}`);
 
   // Keep the static base system prompt as its own cached block so appended dynamic
   // system blocks (like [Auto-compressed context ...]) do not invalidate the prompt cache prefix.
@@ -177,7 +239,7 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
 
   return {model,max_tokens:dynamicMaxTokens,system:systemParam,messages:anthropicMessages,
     tools:anthropicTools.length?anthropicTools:undefined,...(thinking?{thinking}:{}),
-    ...(limits?.reasoningEffort !== undefined ? {output_config:{effort:limits.reasoningEffort}} : {})};
+    ...(effort !== undefined ? {output_config:{effort}} : {})};
 }
 const anthropicClients = new WeakMap<typeof fetch, Map<string, Anthropic>>();
 function getAnthropicClient(apiKey: string, baseURL: string | undefined, opts: { maxRetries?: number; timeout?: number; fetch?: typeof fetch } = {}): Anthropic {
@@ -227,9 +289,12 @@ export async function chatAnthropic(
   if (!apiKey) throw new Error('Anthropic API key not configured');
 
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
+  // Shared retry handling in providers/index.ts (`withRetry`) owns backoff and
+  // surfaces retry telemetry via `onRetry`. Disabling the SDK's hidden internal
+  // retries prevents silent 100s+ nested backoff stalls on 429/529 responses.
   const client = getAnthropicClient(apiKey, config.getBaseUrl('anthropic')?.replace(/\/v1\/?$/, ''), {
     ...(framing ? { fetch: framing.fetch } : {}),
-    ...(limits?.bounded ? { maxRetries: 0 } : {}),
+    maxRetries: 0,
   });
 
   const request=prepareAnthropicRequest(messages,tools,model,!!onToken,limits);
@@ -245,9 +310,15 @@ export async function chatAnthropic(
     let content = '';
     let inputTokens = 0;
     let outputTokens = 0;
+    let cacheReadInputTokens = 0;
+    let cacheCreationInputTokens = 0;
     let inputUsageSeen = false, outputUsageSeen = false;
     let terminalReasonSeen = false, messageStarted = false;
     const toolCalls: ToolCall[] = [];
+    const thinkingBlocks: CapturedAnthropicThinkingBlock[] = [];
+    let currentThinkingActive = false;
+    let currentThinkingText = '';
+    let currentThinkingSignature = '';
     let currentToolId = '';
     const unparsedToolIds = new Set<string>();
     let currentToolName = '';
@@ -260,6 +331,7 @@ export async function chatAnthropic(
     const normalized = (): LLMResponse => {
       let truncatedToolCalls = false;
       let keptToolCalls = toolCalls;
+      let keptThinking = thinkingBlocks;
       if (finishReason === 'length') {
         truncatedToolCalls = unparsedToolIds.size > 0 || Boolean(currentToolId);
         keptToolCalls = toolCalls.filter((tc) => !unparsedToolIds.has(tc.id));
@@ -268,20 +340,51 @@ export async function chatAnthropic(
       if (limits?.retainCompletedResponse && finishReason !== 'length' && (unparsedToolIds.size || currentToolId))
         throw new StreamProtocolError('Malformed or incomplete provider tool arguments; its reservation remains charged.');
       const captured = blocks?.result(finishReason);
-      if (captured) { keptToolCalls = captured.toolCalls; truncatedToolCalls = captured.truncatedToolCalls; }
+      if (captured) {
+        keptToolCalls = captured.toolCalls;
+        truncatedToolCalls = captured.truncatedToolCalls;
+        keptThinking = captured.thinkingBlocks;
+      }
       return {
         content: finishReason === 'error' ? content : captured?.content ?? content,
         toolCalls: finishReason !== 'error' && keptToolCalls.length > 0 ? keptToolCalls : undefined,
         finishReason,
         ...(truncatedToolCalls ? { truncatedToolCalls: true } : {}),
         ...(finishReason === 'error' ? { errorCode: 'refusal' as const } : {}),
-        usage: limits?.bounded && (!inputUsageSeen || !outputUsageSeen) ? undefined : { inputTokens, outputTokens },
+        ...(finishReason !== 'error' && keptThinking.length > 0 ? { providerMetadata: { anthropic: { thinkingBlocks: keptThinking } } } : {}),
+        usage: limits?.bounded && (!inputUsageSeen || !outputUsageSeen) ? undefined : {
+          inputTokens,
+          outputTokens,
+          ...(!limits?.bounded && cacheReadInputTokens > 0 ? { cacheReadInputTokens } : {}),
+          ...(!limits?.bounded && cacheCreationInputTokens > 0 ? { cacheCreationInputTokens } : {}),
+        },
       };
     };
+    const idleTimeoutMs = (() => {
+      const raw = Number(process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS);
+      return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
+    })();
+    let idleTimedOut = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let activeStream: { abort?: () => void; controller?: { abort?: () => void } } | undefined;
+    const armIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idleTimedOut = true;
+        try {
+          if (typeof activeStream?.abort === 'function') activeStream.abort();
+          else activeStream?.controller?.abort?.();
+        } catch { /* ignore */ }
+      }, idleTimeoutMs);
+    };
+
     try {
       const stream = await client.messages.stream(request, signal ? { signal } : undefined);
+      activeStream = stream as unknown as typeof activeStream;
+      armIdleTimer();
 
       for await (const event of stream) {
+        armIdleTimer();
         if(limits?.retainCompletedResponse){
           if(completed)throw new StreamProtocolError('Anthropic data followed terminal proof; its reservation remains charged.');
           if(event.type==='message_start'){
@@ -309,6 +412,15 @@ export async function chatAnthropic(
             currentToolId = event.content_block.id;
             currentToolName = event.content_block.name;
             currentToolInput = '';
+          } else if (!blocks && event.content_block.type === 'thinking') {
+            currentThinkingActive = true;
+            currentThinkingText = typeof event.content_block.thinking === 'string' ? event.content_block.thinking : '';
+            currentThinkingSignature = typeof event.content_block.signature === 'string' ? event.content_block.signature : '';
+          } else if (!blocks && event.content_block.type === 'redacted_thinking') {
+            const data = (event.content_block as { data?: unknown }).data;
+            if (typeof data === 'string' && data.length > 0) {
+              thinkingBlocks.push({ type: 'redacted_thinking', data });
+            }
           }
         } else if (event.type === 'content_block_delta') {
           if (event.delta.type === 'text_delta') {
@@ -316,12 +428,26 @@ export async function chatAnthropic(
             content += text;
             onToken(text);
           } else if (event.delta.type === 'thinking_delta') {
+            if (!blocks && currentThinkingActive && typeof event.delta.thinking === 'string') {
+              currentThinkingText += event.delta.thinking;
+            }
             if (event.delta.thinking) limits?.onThinking?.(event.delta.thinking);
+          } else if (event.delta.type === 'signature_delta') {
+            if (!blocks && currentThinkingActive && typeof event.delta.signature === 'string') {
+              currentThinkingSignature += event.delta.signature;
+            }
           } else if (!blocks && event.delta.type === 'input_json_delta') {
             currentToolInput += event.delta.partial_json;
           }
         } else if (event.type === 'content_block_stop') {
-          if (!blocks && currentToolId && currentToolName) {
+          if (!blocks && currentThinkingActive) {
+            if (currentThinkingSignature.length > 0) {
+              thinkingBlocks.push({ type: 'thinking', thinking: currentThinkingText, signature: currentThinkingSignature });
+            }
+            currentThinkingActive = false;
+            currentThinkingText = '';
+            currentThinkingSignature = '';
+          } else if (!blocks && currentToolId && currentToolName) {
             try {
               const parsed = JSON.parse(currentToolInput || '{}');
               if (limits?.retainCompletedResponse) assertToolArgumentObject(parsed);
@@ -361,15 +487,22 @@ export async function chatAnthropic(
         } else if (event.type === 'message_stop') {
           completed = true;
         } else if (event.type === 'message_start' && event.message.usage) {
-          inputTokens = event.message.usage.input_tokens + (event.message.usage.cache_creation_input_tokens || 0) + (event.message.usage.cache_read_input_tokens || 0);
+          cacheCreationInputTokens = event.message.usage.cache_creation_input_tokens || 0;
+          cacheReadInputTokens = event.message.usage.cache_read_input_tokens || 0;
+          inputTokens = event.message.usage.input_tokens + cacheCreationInputTokens + cacheReadInputTokens;
           inputUsageSeen = typeof event.message.usage.input_tokens === 'number';
         }
       }
 
+      if (idleTimer) clearTimeout(idleTimer);
       if (limits?.retainCompletedResponse && !completed) throw new StreamProtocolError('Anthropic stream ended without terminal proof; its reservation remains charged.');
       framing?.assertBoundary();
       return normalized();
     } catch (streamError) {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (idleTimedOut && !signal?.aborted) {
+        throw new Error(`Anthropic stream stalled with no events for ${Math.round(idleTimeoutMs / 1000)}s (timeout)`);
+      }
       if (limits?.retainCompletedResponse && streamError instanceof StreamProtocolError) throw streamError;
       if (limits?.retainCompletedResponse) framing?.assertInterruptionBoundary();
       if (limits?.retainCompletedResponse && completed) interruptCompletedResponse(normalized(), streamError);
@@ -389,6 +522,7 @@ export async function chatAnthropic(
   // Parse response
   let content = '';
   const toolCalls: ToolCall[] = [];
+  const nonStreamThinkingBlocks: CapturedAnthropicThinkingBlock[] = [];
 
   for (const block of response.content) {
     if (block.type === 'text') {
@@ -398,6 +532,17 @@ export async function chatAnthropic(
         id: block.id,
         name: block.name,
         arguments: block.input as Record<string, unknown>,
+      });
+    } else if (block.type === 'thinking' && typeof block.signature === 'string' && block.signature.length > 0) {
+      nonStreamThinkingBlocks.push({
+        type: 'thinking',
+        thinking: typeof block.thinking === 'string' ? block.thinking : '',
+        signature: block.signature,
+      });
+    } else if (block.type === 'redacted_thinking' && typeof block.data === 'string' && block.data.length > 0) {
+      nonStreamThinkingBlocks.push({
+        type: 'redacted_thinking',
+        data: block.data,
       });
     }
   }
@@ -421,15 +566,21 @@ export async function chatAnthropic(
     truncatedToolCalls = true;
   }
 
+  const respCacheCreation = response.usage?.cache_creation_input_tokens || 0;
+  const respCacheRead = response.usage?.cache_read_input_tokens || 0;
+
   return {
     content,
     toolCalls: finishReason !== 'error' && toolCalls.length > 0 ? toolCalls : undefined,
     finishReason,
     ...(truncatedToolCalls ? { truncatedToolCalls: true } : {}),
     ...(response.stop_reason === 'refusal' ? { errorCode: 'refusal' as const } : {}),
+    ...(finishReason !== 'error' && nonStreamThinkingBlocks.length > 0 ? { providerMetadata: { anthropic: { thinkingBlocks: nonStreamThinkingBlocks } } } : {}),
     usage: response.usage ? {
-      inputTokens: response.usage.input_tokens + (response.usage.cache_creation_input_tokens || 0) + (response.usage.cache_read_input_tokens || 0),
+      inputTokens: response.usage.input_tokens + respCacheCreation + respCacheRead,
       outputTokens: response.usage.output_tokens,
+      ...(!limits?.bounded && respCacheRead > 0 ? { cacheReadInputTokens: respCacheRead } : {}),
+      ...(!limits?.bounded && respCacheCreation > 0 ? { cacheCreationInputTokens: respCacheCreation } : {}),
     } : undefined,
   };
 }

@@ -289,6 +289,16 @@ async function main(): Promise<void> {
     return completeCommand(await runLedgerCommand(rawArgs.slice(1)));
   }
 
+  if (args[0] === 'goal') {
+    headlessCancellation = new AbortController();
+    const { runGoalCliCommand } = await import('./headless-goal.js');
+    return completeCommand(await runGoalCliCommand(rawArgs.slice(1), {
+      signal: headlessCancellation.signal,
+      confirmCritical,
+      maxRetries,
+    }));
+  }
+
   if (args[0] === 'orchestrate') {
     headlessCancellation = new AbortController();
     const { runGoalCommand } = await import('./goals/index.js');
@@ -521,10 +531,15 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
 
   if (useHeadless) {
     // Use headless renderer (no-TTY, JSON/text output)
-    const { runHeadless, parseHeadlessCaps, parseHeadlessEffort } = await import('./headless.js');
+    const { runHeadless, parseHeadlessCaps, parseHeadlessEffort, parseHeadlessResume } = await import('./headless.js');
     let caps: ReturnType<typeof parseHeadlessCaps>;
     let reasoningEffort: ReturnType<typeof parseHeadlessEffort>;
-    try { caps = parseHeadlessCaps(parsed.args); reasoningEffort = parseHeadlessEffort(parsed.args); }
+    let resumeSessionId: ReturnType<typeof parseHeadlessResume>;
+    try {
+      caps = parseHeadlessCaps(parsed.args);
+      reasoningEffort = parseHeadlessEffort(parsed.args);
+      resumeSessionId = parseHeadlessResume(parsed.args);
+    }
     catch (error) {
       const message = (error as Error).message;
       if (args.includes('--json')) console.log(JSON.stringify({ type: 'error', timestamp: new Date().toISOString(), data: { message } }));
@@ -534,7 +549,7 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
     // Extract prompt from remaining args (non-flag args, skip flag values)
     const prompt = [...parsed.args.filter((a, i) => {
       if (a.startsWith('-')) return false;
-      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', '--otel-endpoint', '--metrics-port', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
+      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', '--resume', '--otel-endpoint', '--metrics-port', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
       return true;
     }), ...parsed.literal].join(' ');
     const { parseDelegatedExecutionOptions } = await import('./execution/delegated.js');
@@ -552,6 +567,7 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
       ...(options.confirmCritical ? { confirmCritical: true } : {}),
       ...caps,
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
       ...(ledger ? { ledger } : {}),
     });
     return completeCommand(exitCode);
@@ -593,6 +609,17 @@ ${bold('EXAMPLES')}
   calliope doctor project
   calliope doctor --probe
   calliope doctor provider google --probe --json
+`,
+  goal: `
+${bold('calliope goal')} - Run a free-form autonomous goal until verified complete
+
+${bold('USAGE')}
+  calliope goal "<free-form goal>" [--verify "<cmd>"] [--max-rounds N] [--max-cost USD] [--max-time SEC]
+    [--provider NAME] [--model ID] [--reasoning-effort LEVEL] [--json]
+
+${bold('EXAMPLES')}
+  calliope goal "Fix all failing tests and clean up lint warnings" --verify "npm test"
+  calliope goal "Migrate the API layer to v2" --max-rounds 20 --max-cost 5 --max-time 7200 --json
 `,
   orchestrate: `
 ${bold('calliope orchestrate')} - Propose, review, and supervise bounded multi-agent goals
@@ -711,6 +738,7 @@ ${bold('USAGE')}
   calliope migration review-verification|verify --plan <file> [--repository <root> --approve <digest>] [--json]   Verify pinned CLI behavior
   calliope migration assess --request <file> --repository <root> [--json]   Prepare a read-only migration assessment
   calliope improve capabilities|history|propose|run|rollback [--run <id>] [--json]   Inspect or control bounded improvements
+  calliope goal "<free-form goal>" [--verify "<cmd>"] [--max-rounds N] [--max-cost USD] [--max-time SEC] [--json]   Autonomous self-audited goal
   calliope orchestrate <goal> [--tokens N] [--cost USD] [--json]   Propose bounded work for review
   calliope orchestrate <goal> --supervise --isolation-image sha256:ID [--principle robustness]
     [--controller-provider NAME --controller-model ID] [--supervision-reviewer-provider NAME --supervision-reviewer-model ID]
@@ -769,6 +797,7 @@ ${bold('OPTIONS')}
   --max-retries N   Retry failed tool calls N times in headless mode (default 3)
   --max-cost USD    Headless: stop once recorded run spend reaches USD (exit 6)
   --max-time SECS   Headless: stop after SECS of wall-clock time (exit 6)
+  --resume ID       Headless: continue a prior saved session conversation
   --reasoning-effort LEVEL  Headless: request a live-supported reasoning effort
   --debug           Verbose logging to /tmp/calliope-debug.log (input, provider, modals)
 

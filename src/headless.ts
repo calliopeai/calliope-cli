@@ -17,11 +17,13 @@ import { completionCheckLimit, type CompletionCheck } from './runtime/completion
 import { connectDelegatedExecution, executionBinding, type DelegatedExecutionOptions } from './execution/delegated.js';
 import { ExecutionGuard } from './execution/guard.js';
 import type { AgentExecution } from './execution/guard.js';
+import { classifyError } from './errors.js';
 import { createSession, readSessionConversation, saveSessionConversation } from './storage.js';
 import { cancellationError, isCancellation, throwIfCancelled } from './cancellation.js';
 import { createHash } from 'node:crypto';
 import * as config from './config.js';
 import { selectProvider, ProviderUnavailableError } from './providers/index.js';
+import { supportsAdaptiveThinking } from './providers/anthropic.js';
 import { getTools } from './tools.js';
 import { initHeadlessMcpBridge } from './ide-mcp-bridge.js';
 import { DEFAULT_MODELS } from './types.js';
@@ -146,6 +148,8 @@ export interface HeadlessOptions {
   cwd?: string;
   /** Run as a delegated child admitted through a parent's served ledger (#415). */
   ledger?: DelegatedExecutionOptions;
+  /** Resume a prior saved session conversation in headless mode (--resume <sessionId>). */
+  resumeSessionId?: string;
 }
 
 // ============================================================================
@@ -217,6 +221,18 @@ export function parseHeadlessEffort(args: readonly string[], env: NodeJS.Process
   const raw = item ? (item.value === flag ? args[item.index + 1] : item.value.slice(flag.length + 1))?.trim() : env.CALLIOPE_REASONING_EFFORT?.trim();
   if (!item && !raw) return undefined;
   if (!isReasoningEffort(raw)) throw new Error(`${item ? flag : 'CALLIOPE_REASONING_EFFORT'} must be one of ${REASONING_EFFORTS.join(', ')}`);
+  return raw;
+}
+
+/** Parse `--resume <sessionId>` (or `--resume=<sessionId>`) for headless multi-turn sessions. */
+export function parseHeadlessResume(args: readonly string[]): string | undefined {
+  const flag = '--resume';
+  const found = args.map((value, index) => ({ value, index })).filter(({ value }) => value === flag || value.startsWith(flag + '='));
+  if (found.length > 1) throw new Error(`${flag} may be specified only once`);
+  const item = found[0];
+  if (!item) return undefined;
+  const raw = (item.value === flag ? args[item.index + 1] : item.value.slice(flag.length + 1))?.trim();
+  if (!raw || raw.startsWith('--')) throw new Error(`${flag} requires a session ID`);
   return raw;
 }
 
@@ -351,6 +367,10 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
     emit({ type: 'error', timestamp: now(), data: { message: 'Invalid headless reasoning effort' } }, outputMode);
     return 2;
   }
+  if (options.resumeSessionId !== undefined && recovery) {
+    emit({ type: 'error', timestamp: now(), data: { message: '--resume cannot be combined with turn recovery.' } }, outputMode);
+    return 2;
+  }
   const summary = (totals: TurnTotals | undefined, stoppedBy: HeadlessCapKind | null) => ({
     costUsd: totals?.cost ?? 0, inputTokens: totals?.inputTokens ?? 0, outputTokens: totals?.outputTokens ?? 0,
     elapsedMs: Date.now() - clock.started, stoppedBy, limits: { maxCost: options.maxCost, maxTime: options.maxTime },
@@ -464,7 +484,25 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
     ? systemPrompt + '\n\n--- Project Context ---\n' + memoryContext
     : systemPrompt;
 
-  const messages: Message[] = recovery ? [] : [
+  let resumed: ReturnType<typeof readSessionConversation> | undefined;
+  if (options.resumeSessionId) {
+    try {
+      resumed = readSessionConversation(options.resumeSessionId);
+      if (!resumed.messages.length) {
+        emit({ type: 'error', timestamp: now(), data: { message: `Session ${options.resumeSessionId} has no conversation messages to resume.` } }, outputMode);
+        return 2;
+      }
+    } catch (error) {
+      emit({ type: 'error', timestamp: now(), data: { message: error instanceof Error ? error.message : `Failed to load session ${options.resumeSessionId}` } }, outputMode);
+      return 2;
+    }
+  }
+
+  const messages: Message[] = recovery ? [] : resumed ? [
+    ...(resumed.messages[0]?.role === 'system' ? [] : [{ role: 'system' as const, content: fullPrompt }]),
+    ...resumed.messages,
+    { role: 'user', content: prompt },
+  ] : [
     { role: 'system', content: fullPrompt },
     { role: 'user', content: prompt },
   ];
@@ -474,17 +512,18 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
     type: 'status',
     timestamp: now(),
     data: {
-      message: 'Starting headless session; selecting a route',
+      message: resumed ? `Resuming headless session (${resumed.messages.length} prior messages); selecting a route` : 'Starting headless session; selecting a route',
       provider: resolvedProvider,
       model: model || DEFAULT_MODELS[resolvedProvider],
+      ...(resumed ? { resumedSessionId: options.resumeSessionId, priorMessageCount: resumed.messages.length } : {}),
     },
   }, outputMode);
 
   // ---- Governance (#189): audit run log, budget caps, policy hook ----------
   let sessionId: string;
-  try { sessionId = recovery?.sessionId ?? createSession(cwd, { activate: false, ...(execution ? { executionBinding: executionBinding(execution) } : {}) }).id; }
+  try { sessionId = recovery?.sessionId ?? options.resumeSessionId ?? createSession(cwd, { activate: false, ...(execution ? { executionBinding: executionBinding(execution) } : {}) }).id; }
   catch { emit({ type: 'error', timestamp: now(), data: { message: 'Session recovery directory could not be created; check disk space and permissions.' } }, outputMode); return 1; }
-  let revision: string | null = recovery?.checkpoint.revision ?? null;
+  let revision: string | null = recovery?.checkpoint.revision ?? resumed?.revision ?? null;
   let savedQuestion: ReturnType<typeof saveSessionConversation> | undefined;
   let savedControl: ControlCheckpoint | undefined = recovery?.checkpoint;
   let savedProgress: ReturnType<typeof saveSessionConversation> | undefined;
@@ -503,6 +542,11 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       ...(providerRequestWriter ? { onProviderRequestReserved: providerRequestWriter } : {}),
       ...(options.retainRuntimeState ? { retainRuntimeState: true, runtimeStateVersion: options.runtimeStateVersion, runtimeClock: { startedAt: clock.started,
         deadline: clock.deadline } } : {}),
+      ...(!options.retainRuntimeState && !options.ledger ? {
+        softBudgetWarning: true,
+        ...(clock.deadline !== null ? { softClock: { startedAt: clock.started, deadline: clock.deadline } } : {}),
+        ...(!options.control ? { parallel: true } : {}),
+      } : {}),
       captureToolOutput: true,
       client: 'headless',
       onSafetyBranch: async () => {
@@ -597,7 +641,13 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
         }
       } : undefined,
       ...(options.maxCost !== undefined ? { maxCostPerRun: options.maxCost } : {}),
-      runlog, confirmation: approveTool ? 'mutating' : options.confirmCritical ? 'critical' : 'none', tools: getTools, toolRuntime: options.toolRuntime,
+      runlog, confirmation: approveTool ? 'mutating' : options.confirmCritical ? 'critical' : 'none',
+      tools: () => getTools().filter(t => {
+        if (t.name === 'create_plan') return false;
+        if (t.name === 'ask_question' && !options.answerQuestion) return false;
+        return true;
+      }),
+      toolRuntime: options.toolRuntime,
       validateToolAdmission: approveTool ? () => {
         const current = readSessionConversation(sessionId);
         return !!savedControl && current.revision === savedControl.revision && 'checksum' in current && current.checksum === savedControl.checksum;
@@ -616,9 +666,19 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       onResponse: response => {
         if (!response.toolCalls?.length) emit({ type: 'message', timestamp: now(), data: { role: 'assistant', content: response.content } }, outputMode);
       },
+      // Stream internally on Anthropic adaptive-thinking models so headless runs get
+      // full model output limits instead of the 8,192 non-streaming cap.
+      ...(resolvedProvider === 'anthropic' && supportsAdaptiveThinking(model || DEFAULT_MODELS.anthropic) ? { onToken: () => {} } : {}),
       onToolStart: call => emit({ type: 'tool_call', timestamp: now(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
       onToolResult: (call, toolResult) => emit({ type: 'tool_result', timestamp: now(), data: { toolCallId: call.id, name: call.name, result: toolResult.result, isError: !!toolResult.isError } }, outputMode),
       onToolRetry: (_call, attempt, toolResult) => { process.stderr.write(`[retry ${attempt}/${maxRetries}] tool failed: ${toolResult.result}\n`); },
+      onRetry: (attempt, error, delayMs) => {
+        const classified = classifyError(error);
+        const waitSec = (delayMs / 1000).toFixed(1);
+        const message = `[provider retry ${attempt}] ${classified.category}: ${classified.message}; waiting ${waitSec}s`;
+        emit({ type: 'status', timestamp: now(), data: { message, retrying: true, attempt, delayMs, category: classified.category } }, outputMode);
+        process.stderr.write(message + '\n');
+      },
       onWarning: message => emit({ type: 'status', timestamp: now(), data: { message } }, outputMode),
       onRoute: decision => emit({ type: 'status', timestamp: now(), data: { message: decision.reason, routing: decision, provider: decision.selected?.provider, model: decision.selected?.model } }, outputMode),
     });

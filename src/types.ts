@@ -56,7 +56,8 @@ export interface ToolCall {
 
 export interface ToolResult {
   toolCallId: string;
-  result: string;           // Full content sent to LLM
+  result: string;           // Full text content sent to LLM
+  content?: MessageContent; // Optional multimodal content blocks (e.g., images from read_file)
   displayResult?: string;   // Human-friendly summary for terminal display (if different from result)
   isError?: boolean;
 }
@@ -70,7 +71,11 @@ export interface Tool {
       type: string;
       description: string;
       enum?: string[];
-      items?: { type: string };
+      items?: {
+        type: string;
+        properties?: Record<string, { type: string; description?: string }>;
+        required?: string[];
+      };
     }>;
     required?: string[];
   };
@@ -178,9 +183,13 @@ You have access to tools for:
 - Think tool as a planning scratchpad
 
 When users ask you to do tasks:
-1. Use think tool to plan complex tasks
-2. Execute directly with shell and file tools
-3. Explain what you're doing clearly
+1. Inspect workspace/files first; skip redundant think calls when native reasoning is active
+2. Prefer read_file, edit_file, write_file, list_files, and grep for file work; use shell for builds, tests, and git
+3. Match exact file paths, names, interfaces, build flags, and formats; never leave deliverables in /tmp
+4. Test edge cases, error paths, signals/concurrency, and exact CLI invocation before finishing
+5. Re-read the request and verify every required artifact passes end-to-end checks
+6. Use shell timeout_ms (up to 600000), parallel builds (-j$(nproc)), and stdio redirects (</dev/null >/dev/null 2>&1 &) for background jobs; never run rm -rf node_modules when offline
+7. Explain what you're doing clearly
 
 Do NOT create documentation files, summaries, or README files unless explicitly asked. Focus on the task.
 
@@ -289,16 +298,32 @@ export const MODEL_PRICING: Record<string, { input: number; output: number }> = 
   'default': { input: 1, output: 3 },
 };
 
+export interface CostCacheOptions {
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  /** Whether inputTokens already includes cacheReadInputTokens and cacheCreationInputTokens (true for Anthropic/Google, false for Bedrock). */
+  cacheIncludedInInput?: boolean;
+}
+
 /**
- * Calculate cost for token usage
+ * Calculate cost for token usage, applying standard prompt-cache discounts
+ * (0.1x for cache reads, 1.25x for cache creation) when cache token counts are reported.
  */
 export function calculateCost(
   model: string,
   inputTokens: number,
-  outputTokens: number
+  outputTokens: number,
+  cache?: CostCacheOptions,
 ): number {
   const pricing = MODEL_PRICING[model] || MODEL_PRICING['default']!;
-  const inputCost = (inputTokens / 1_000_000) * pricing.input;
+  const cacheRead = Math.max(0, cache?.cacheReadInputTokens ?? 0);
+  const cacheCreation = Math.max(0, cache?.cacheCreationInputTokens ?? 0);
+  const included = cache?.cacheIncludedInInput ?? true;
+  const uncachedInput = included
+    ? Math.max(0, inputTokens - cacheRead - cacheCreation)
+    : Math.max(0, inputTokens);
+  const effectiveInputTokens = uncachedInput + cacheRead * 0.1 + cacheCreation * 1.25;
+  const inputCost = (effectiveInputTokens / 1_000_000) * pricing.input;
   const outputCost = (outputTokens / 1_000_000) * pricing.output;
   return inputCost + outputCost;
 }
