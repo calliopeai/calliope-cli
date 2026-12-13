@@ -364,18 +364,45 @@ export async function chatAnthropic(
       const raw = Number(process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS);
       return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
     })();
+    const thinkingTimeoutMs = (() => {
+      if (limits?.bounded || limits?.retainCompletedResponse) return 0;
+      const env = process.env.CALLIOPE_THINKING_TIMEOUT_MS?.trim().toLowerCase();
+      if (env === '0' || env === 'off' || env === 'none') return 0;
+      const raw = Number(env);
+      return Number.isFinite(raw) && raw > 0 ? raw : 90_000;
+    })();
     let idleTimedOut = false;
+    let thinkingTimedOut = false;
+    let visibleOutputStarted = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let thinkingTimer: ReturnType<typeof setTimeout> | undefined;
     let activeStream: { abort?: () => void; controller?: { abort?: () => void } } | undefined;
+    const abortActiveStream = () => {
+      try {
+        if (typeof activeStream?.abort === 'function') activeStream.abort();
+        else activeStream?.controller?.abort?.();
+      } catch { /* ignore */ }
+    };
     const armIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         idleTimedOut = true;
-        try {
-          if (typeof activeStream?.abort === 'function') activeStream.abort();
-          else activeStream?.controller?.abort?.();
-        } catch { /* ignore */ }
+        abortActiveStream();
       }, idleTimeoutMs);
+    };
+    const armThinkingTimer = () => {
+      if (thinkingTimeoutMs <= 0 || visibleOutputStarted || thinkingTimer) return;
+      thinkingTimer = setTimeout(() => {
+        if (visibleOutputStarted) return;
+        thinkingTimedOut = true;
+        abortActiveStream();
+      }, thinkingTimeoutMs);
+    };
+    const clearThinkingTimer = () => {
+      if (thinkingTimer) {
+        clearTimeout(thinkingTimer);
+        thinkingTimer = undefined;
+      }
     };
 
     try {
@@ -408,6 +435,12 @@ export async function chatAnthropic(
           else if (event.type === 'content_block_stop') blocks.stop(event.index);
         }
         if (event.type === 'content_block_start') {
+          if (event.content_block.type === 'tool_use') {
+            visibleOutputStarted = true;
+            clearThinkingTimer();
+          } else if (event.content_block.type === 'thinking') {
+            armThinkingTimer();
+          }
           if (!blocks && event.content_block.type === 'tool_use') {
             currentToolId = event.content_block.id;
             currentToolName = event.content_block.name;
@@ -425,9 +458,14 @@ export async function chatAnthropic(
         } else if (event.type === 'content_block_delta') {
           if (event.delta.type === 'text_delta') {
             const text = event.delta.text;
+            if (text.length > 0) {
+              visibleOutputStarted = true;
+              clearThinkingTimer();
+            }
             content += text;
             onToken(text);
           } else if (event.delta.type === 'thinking_delta') {
+            armThinkingTimer();
             if (!blocks && currentThinkingActive && typeof event.delta.thinking === 'string') {
               currentThinkingText += event.delta.thinking;
             }
@@ -495,11 +533,27 @@ export async function chatAnthropic(
       }
 
       if (idleTimer) clearTimeout(idleTimer);
+      clearThinkingTimer();
       if (limits?.retainCompletedResponse && !completed) throw new StreamProtocolError('Anthropic stream ended without terminal proof; its reservation remains charged.');
       framing?.assertBoundary();
       return normalized();
     } catch (streamError) {
       if (idleTimer) clearTimeout(idleTimer);
+      clearThinkingTimer();
+      if (thinkingTimedOut && !visibleOutputStarted && !signal?.aborted) {
+        debugLog(`Anthropic adaptive thinking exceeded ${Math.round(thinkingTimeoutMs / 1000)}s without visible output; returning length finish for recovery.`);
+        finishReason = 'length';
+        return {
+          content: '',
+          finishReason: 'length',
+          usage: inputUsageSeen ? {
+            inputTokens,
+            outputTokens,
+            ...(cacheReadInputTokens > 0 ? { cacheReadInputTokens } : {}),
+            ...(cacheCreationInputTokens > 0 ? { cacheCreationInputTokens } : {}),
+          } : undefined,
+        };
+      }
       if (idleTimedOut && !signal?.aborted) {
         throw new Error(`Anthropic stream stalled with no events for ${Math.round(idleTimeoutMs / 1000)}s (timeout)`);
       }
