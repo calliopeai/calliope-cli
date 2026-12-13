@@ -157,7 +157,7 @@ type ResponsesInputItem =
 
 type ResponsesContentPart =
   | { type: 'input_text'; text: string }
-  | { type: 'input_image'; image_url: { url: string } };
+  | { type: 'input_image'; image_url: string; detail?: 'auto' | 'low' | 'high' };
 
 /** Tool definition for Responses API */
 interface ResponsesTool {
@@ -187,7 +187,7 @@ interface ResponsesCompletedEvent {
   response: {
     status: 'completed' | 'incomplete' | 'failed';
     output: ResponsesOutputItem[];
-    usage?: { input_tokens: number; output_tokens: number };
+    usage?: { input_tokens: number; output_tokens: number; input_tokens_details?: { cached_tokens?: number } };
   };
 }
 
@@ -218,7 +218,7 @@ interface ResponsesAPIResponse {
   output_text: string;
   output: ResponsesOutputItem[];
   status: 'completed' | 'incomplete' | 'failed';
-  usage?: { input_tokens: number; output_tokens: number };
+  usage?: { input_tokens: number; output_tokens: number; input_tokens_details?: { cached_tokens?: number } };
 }
 
 // ============================================================================
@@ -248,6 +248,17 @@ export function assertOpenAIEffort(model:string,effort:AdapterLimits['reasoningE
   if (!isReasoningEffort(effort)||!requiresResponsesAPI(model)||!discovered||
       !(discovered.reasoningEfforts??reviewed)?.includes(effort))
     throw new ExecutionLimitError('authority','Live discovery or current reviewed metadata does not confirm the requested OpenAI reasoning effort.');
+}
+
+function resolveDefaultOpenAIEffort(model: string, limits?: AdapterLimits): AdapterLimits['reasoningEffort'] {
+  if (limits?.disableThinking && !limits?.bounded) return undefined;
+  if (limits?.reasoningEffort !== undefined) return limits.reasoningEffort;
+  if (limits?.bounded || limits?.retainCompletedResponse || !requiresResponsesAPI(model)) return undefined;
+  if (/chat-latest/i.test(model)) return undefined;
+  const envVal = process.env.CALLIOPE_OPENAI_DEFAULT_EFFORT?.trim().toLowerCase();
+  if (envVal === 'none' || envVal === 'off') return undefined;
+  if (envVal && isReasoningEffort(envVal)) return envVal;
+  return 'medium';
 }
 
 /**
@@ -315,7 +326,8 @@ export function toResponsesInput(messages: Message[]): ResponsesInputItem[] {
           } else if (block.type === 'image') {
             parts.push({
               type: 'input_image',
-              image_url: { url: `data:${block.mediaType};base64,${block.data}` },
+              image_url: `data:${block.mediaType};base64,${block.data}`,
+              detail: 'auto',
             });
           }
         }
@@ -386,10 +398,17 @@ function responsesToolFrame(items: ResponsesOutputItem[], status: ResponsesAPIRe
 }
 
 /** Terminal output is authoritative for captured text and tools, not provisional deltas. */
-function responsesOutputText(items: ResponsesOutputItem[]): string {
-  return items.flatMap(item => item.type === 'message'
-    ? ((item as {type: string; content: {type: string; text?: string}[]}).content).filter(part => part.type === 'output_text').map(part => part.text!)
-    : []).join('');
+export function responsesOutputText(items: ResponsesOutputItem[]): string {
+  const chunks: string[] = [];
+  for (const item of items) {
+    if (item.type !== 'message') continue;
+    const text = ((item as { type: string; content?: { type: string; text?: string }[] }).content ?? [])
+      .filter(part => part.type === 'output_text' && typeof part.text === 'string')
+      .map(part => part.text!)
+      .join('');
+    if (text) chunks.push(text);
+  }
+  return chunks.join('\n\n');
 }
 
 // ============================================================================
@@ -417,22 +436,29 @@ async function chatOpenAIResponses(
 
   // Calculate dynamic max_tokens based on available context space
   const dynamicMaxTokens = calculateMaxTokens('openai', model, messages, tools, limits?.maxOutputTokens);
-  debugLog(`OpenAI Responses API request: model=${model}, max_tokens=${dynamicMaxTokens}`);
+  const effectiveEffort = resolveDefaultOpenAIEffort(model, limits);
+  debugLog(`OpenAI Responses API request: model=${model}, max_tokens=${dynamicMaxTokens}, effort=${effectiveEffort ?? 'none'}`);
 
   // Use streaming if callback provided
   if (onToken) {
     let content = '';
+    let needsItemSeparator = false;
     const outputItems: ResponsesOutputItem[] = [];
     let terminalOutput: ResponsesOutputItem[] = [];
     let terminalStatus: ResponsesAPIResponse['status'] | undefined;
     let inputTokens = 0;
     let outputTokens = 0;
+    let cacheReadInputTokens = 0;
     let usageSeen = false;
     let observedUsage: {inputTokens:number;outputTokens:number} | undefined;
     const hasTerminal = () => terminalStatus === 'completed' || terminalStatus === 'incomplete' || terminalStatus === 'failed';
     const normalized = (): LLMResponse => ({ content: limits?.retainCompletedResponse ? responsesOutputText(terminalOutput) : content,
       ...responsesToolFrame(limits?.retainCompletedResponse ? terminalOutput : outputItems, terminalStatus, limits?.retainCompletedResponse),
-      usage: usageSeen ? { inputTokens, outputTokens } : undefined });
+      usage: usageSeen ? {
+        inputTokens,
+        outputTokens,
+        ...(!limits?.bounded && cacheReadInputTokens > 0 ? { cacheReadInputTokens } : {}),
+      } : undefined });
 
     try {
       // Note: OpenAI SDK types don't fully match Responses API yet
@@ -444,7 +470,7 @@ async function chatOpenAIResponses(
         max_output_tokens: dynamicMaxTokens,
         // Keep bounded probes and orchestration turns from spending the entire
         // output budget on hidden reasoning before producing visible output.
-        ...(limits?.reasoningEffort ? { reasoning: { effort: limits.reasoningEffort } } : {}),
+        ...(effectiveEffort ? { reasoning: { effort: effectiveEffort } } : {}),
       } as unknown;
       const stream = client.responses.stream(streamParams as Parameters<typeof client.responses.stream>[0], signal ? { signal } : undefined);
 
@@ -457,10 +483,23 @@ async function chatOpenAIResponses(
           if(isCompletedEvent(typedEvent))assertResponsesTerminalResponse(typedEvent.response,typedEvent.type.slice('response.'.length));
         }
         if (isTextDeltaEvent(typedEvent)) {
+          if (needsItemSeparator && typedEvent.delta) {
+            if (content.length > 0 && !content.endsWith('\n\n')) {
+              const sep = content.endsWith('\n') ? '\n' : '\n\n';
+              content += sep;
+              onToken(sep);
+            }
+            needsItemSeparator = false;
+          }
           content += typedEvent.delta;
           onToken(typedEvent.delta);
-        } else if (!limits?.retainCompletedResponse && isOutputItemDoneEvent(typedEvent) && isFunctionCallOutput(typedEvent.item as ResponsesOutputItem)) {
-          outputItems.push(typedEvent.item as ResponsesFunctionCallOutput);
+        } else if (isOutputItemDoneEvent(typedEvent)) {
+          const item = typedEvent.item as ResponsesOutputItem;
+          if (!limits?.retainCompletedResponse && isFunctionCallOutput(item)) {
+            outputItems.push(item);
+          } else if (item.type === 'message' && content.length > 0) {
+            needsItemSeparator = true;
+          }
         } else if (isCompletedEvent(typedEvent)) {
           const response = typedEvent.response;
           if (limits?.retainCompletedResponse) terminalOutput = structuredClone(response.output);
@@ -468,6 +507,7 @@ async function chatOpenAIResponses(
             usageSeen = typeof response.usage.input_tokens === 'number' && typeof response.usage.output_tokens === 'number';
             inputTokens = response.usage.input_tokens || 0;
             outputTokens = response.usage.output_tokens || 0;
+            cacheReadInputTokens = response.usage.input_tokens_details?.cached_tokens || 0;
           }
           terminalStatus = response?.status ?? (typedEvent.type === 'response.completed' ? 'completed'
             : typedEvent.type === 'response.incomplete' ? 'incomplete' : 'failed');
@@ -499,7 +539,7 @@ async function chatOpenAIResponses(
     input: responsesInput,
     tools: responsesTools.length > 0 ? responsesTools : undefined,
     max_output_tokens: dynamicMaxTokens,
-    ...(limits?.reasoningEffort ? { reasoning: { effort: limits.reasoningEffort } } : {}),
+    ...(effectiveEffort ? { reasoning: { effort: effectiveEffort } } : {}),
   } as unknown;
   const response = await client.responses.create(
     createParams as Parameters<typeof client.responses.create>[0], signal ? { signal } : undefined
@@ -508,13 +548,17 @@ async function chatOpenAIResponses(
   if (limits?.retainCompletedResponse) assertResponsesTerminalResponse(response);
 
   // Extract content and tool calls from response
-  let content = limits?.retainCompletedResponse ? responsesOutputText(response.output) : response.output_text || '';
+  const content = limits?.retainCompletedResponse
+    ? responsesOutputText(response.output)
+    : responsesOutputText(response.output || []) || response.output_text || '';
+  const cachedTokens = response.usage?.input_tokens_details?.cached_tokens || 0;
   return {
     content,
     ...responsesToolFrame(response.output, response.status, limits?.retainCompletedResponse),
     usage: response.usage ? {
       inputTokens: response.usage.input_tokens,
       outputTokens: response.usage.output_tokens,
+      ...(!limits?.bounded && cachedTokens > 0 ? { cacheReadInputTokens: cachedTokens } : {}),
     } : undefined,
   };
 }
@@ -617,7 +661,14 @@ export async function chatOpenAI(
       for await (const chunk of stream) {
         if (limits?.retainCompletedResponse) assertChatStreamChunk(chunk, usage);
         if(limits?.retainCompletedResponse && completed && chunk.choices?.length) throw new StreamProtocolError('Chat data followed terminal proof; its reservation remains charged.');
-        if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
+        if (chunk.usage) {
+          const cached = (chunk.usage as { prompt_tokens_details?: { cached_tokens?: number } }).prompt_tokens_details?.cached_tokens || 0;
+          usage = {
+            inputTokens: chunk.usage.prompt_tokens,
+            outputTokens: chunk.usage.completion_tokens,
+            ...(!limits?.bounded && cached > 0 ? { cacheReadInputTokens: cached } : {}),
+          };
+        }
         const choice = chunk.choices[0];
         if (!choice) continue;
 
@@ -698,6 +749,9 @@ export async function chatOpenAI(
     usage: response.usage ? {
       inputTokens: response.usage.prompt_tokens,
       outputTokens: response.usage.completion_tokens,
+      ...(!limits?.bounded && ((response.usage as { prompt_tokens_details?: { cached_tokens?: number } }).prompt_tokens_details?.cached_tokens || 0) > 0
+        ? { cacheReadInputTokens: (response.usage as { prompt_tokens_details?: { cached_tokens?: number } }).prompt_tokens_details!.cached_tokens! }
+        : {}),
     } : undefined,
   };
 }

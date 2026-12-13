@@ -283,4 +283,26 @@ describe('Anthropic thinking preservation, defaults, and cache-discounted cost',
       else process.env.CALLIOPE_THINKING_TIMEOUT_MS = prevThinkingTimeout;
     }
   });
+
+  it('enables eager_input_streaming on non-bounded adaptive-thinking streams and omits it when bounded or non-streaming', async () => {
+    mockStreamEvents = [
+      { type: 'message_start', message: { usage: { input_tokens: 50 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } },
+      { type: 'message_stop' },
+    ];
+    await chatAnthropic([{ role: 'user', content: 'hi' }], sampleTools, 'claude-sonnet-4-6', () => {});
+    const streamTools = lastStreamParams?.tools as Array<Record<string, unknown>>;
+    expect(streamTools[0]?.eager_input_streaming).toBe(true);
+
+    await chatAnthropic([{ role: 'user', content: 'hi' }], sampleTools, 'claude-sonnet-4-6', () => {}, undefined, { bounded: true, maxOutputTokens: 1024 });
+    const boundedTools = lastStreamParams?.tools as Array<Record<string, unknown>>;
+    expect(boundedTools[0]?.eager_input_streaming).toBeUndefined();
+
+    await chatAnthropic([{ role: 'user', content: 'hi' }], sampleTools, 'claude-sonnet-4-6');
+    const nonStreamTools = lastCreateParams?.tools as Array<Record<string, unknown>>;
+    expect(nonStreamTools[0]?.eager_input_streaming).toBeUndefined();
+  });
 });
