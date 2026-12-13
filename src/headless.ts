@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import * as config from './config.js';
 import { selectProvider, ProviderUnavailableError } from './providers/index.js';
 import { supportsAdaptiveThinking } from './providers/anthropic.js';
+import { requiresResponsesAPI } from './providers/openai.js';
 import { getTools } from './tools.js';
 import { initHeadlessMcpBridge } from './ide-mcp-bridge.js';
 import { DEFAULT_MODELS } from './types.js';
@@ -483,9 +484,12 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
   const containerNote = !options.toolRuntime && !execution && process.env.CALLIOPE_CONTAINER === '1' && process.env.CALLIOPE_SCOPE === '/'
     ? '\n\n[Container Environment]\nYou are running directly inside the target Linux container with root filesystem scope (/). Execute requested package installs, system configurations, and services live on this machine rather than only writing setup scripts.'
     : '';
+  const autonomousNote = !options.toolRuntime && !execution && !options.answerQuestion && !options.retainRuntimeState
+    ? '\n\n[Autonomous Headless Mode]\nYou are running non-interactively with no human available to respond. Complete the task autonomously using your tools, never pause to ask permission to continue, and verify your changes by running the actual build or test runner and checking its output.'
+    : '';
   const fullPrompt = (memoryContext.trim()
     ? systemPrompt + '\n\n--- Project Context ---\n' + memoryContext
-    : systemPrompt) + containerNote;
+    : systemPrompt) + containerNote + autonomousNote;
 
   let resumed: ReturnType<typeof readSessionConversation> | undefined;
   if (options.resumeSessionId) {
@@ -538,6 +542,7 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       reservedToolNames: new Set(getTools().map((t) => t.name)),
     });
   }
+  const cumulativeUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
   try {
     const result = await runTurn({
       ...(recovery ? { recovery } : {}),
@@ -666,12 +671,25 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
           throw new Error('Conversation changed during tool approval; reload before continuing.');
         return answer;
       } : undefined,
+      onUsage: (response, _input, cost) => {
+        cumulativeUsage.inputTokens += response.usage?.inputTokens ?? 0;
+        cumulativeUsage.outputTokens += response.usage?.outputTokens ?? 0;
+        cumulativeUsage.costUsd += cost;
+        if (outputMode === 'json') {
+          emit({ type: 'status', timestamp: now(), data: { message: 'usage', usage: { ...cumulativeUsage } } }, outputMode);
+        }
+      },
       onResponse: response => {
         if (!response.toolCalls?.length) emit({ type: 'message', timestamp: now(), data: { role: 'assistant', content: response.content } }, outputMode);
       },
-      // Stream internally on Anthropic adaptive-thinking models so headless runs get
-      // full model output limits instead of the 8,192 non-streaming cap.
-      ...(resolvedProvider === 'anthropic' && supportsAdaptiveThinking(model || DEFAULT_MODELS.anthropic) ? { onToken: () => {} } : {}),
+      // Stream internally on Anthropic adaptive-thinking and OpenAI Responses models so
+      // headless runs get full output limits and avoid non-streaming idle timeouts.
+      // Because `onToken` is a silent no-op (nothing is written until `onResponse`),
+      // `onStreamReset` is safe and lets `withRetry` recover from mid-stream network drops.
+      ...((resolvedProvider === 'anthropic' && supportsAdaptiveThinking(model || DEFAULT_MODELS.anthropic)) ||
+          (resolvedProvider === 'openai' && requiresResponsesAPI(model || DEFAULT_MODELS.openai))
+        ? { onToken: () => {}, onStreamReset: () => {} }
+        : {}),
       onToolStart: call => emit({ type: 'tool_call', timestamp: now(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
       onToolResult: (call, toolResult) => emit({ type: 'tool_result', timestamp: now(), data: { toolCallId: call.id, name: call.name, result: toolResult.result, isError: !!toolResult.isError } }, outputMode),
       onToolRetry: (_call, attempt, toolResult) => { process.stderr.write(`[retry ${attempt}/${maxRetries}] tool failed: ${toolResult.result}\n`); },
@@ -704,7 +722,7 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
     if (stoppedBy) return CAP_EXIT_CODE;
     return result.reason === 'cancelled' ? 130 : result.reason === 'budget' ? BUDGET_EXIT_CODE : result.reason === 'completed' ? 0 : 4;
   } catch (error) {
-    emit({ type: 'error', timestamp: now(), data: { message: error instanceof Error ? error.message : String(error) } }, outputMode);
+    emit({ type: 'error', timestamp: now(), data: { message: error instanceof Error ? error.message : String(error), ...(cumulativeUsage.inputTokens || cumulativeUsage.outputTokens || cumulativeUsage.costUsd ? { usage: { ...cumulativeUsage } } : {}) } }, outputMode);
     return 1;
   }
 }
