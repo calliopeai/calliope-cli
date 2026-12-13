@@ -1,0 +1,108 @@
+"""Unit tests for the Calliope CLI Harbor installed-agent adapter."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from harbor.models.agent.context import AgentContext
+from harbor.models.model_api_format import ModelApiFormat
+
+from calliope_harbor.agent import CalliopeAgent
+
+
+def _make_agent(tmp_path: Path, **kwargs) -> CalliopeAgent:
+    return CalliopeAgent(
+        logs_dir=tmp_path,
+        model_name=kwargs.pop("model_name", "anthropic/claude-sonnet-4-6"),
+        **kwargs,
+    )
+
+
+def test_parse_version_strips_prefixes(tmp_path: Path) -> None:
+    agent = _make_agent(tmp_path)
+    assert agent.parse_version("calliope v3.17.0\n") == "3.17.0"
+    assert agent.parse_version("calliope 3.17.0") == "3.17.0"
+    assert agent.parse_version("v3.17.0") == "3.17.0"
+    assert agent.parse_version("3.17.0") == "3.17.0"
+
+
+def test_resolve_provider_and_env_forwards_options(tmp_path: Path) -> None:
+    agent = _make_agent(
+        tmp_path,
+        anthropic_default_effort="medium",
+        anthropic_max_output_tokens=32768,
+    )
+    access = SimpleNamespace(
+        provider="anthropic",
+        api_key="sk-test",
+        execution_base_url=None,
+        model_api_format=ModelApiFormat.ANTHROPIC_MESSAGES,
+        env={},
+    )
+    provider, model_id, env = agent._resolve_provider_and_env(access)  # type: ignore[arg-type]
+    assert provider == "anthropic"
+    assert model_id == "claude-sonnet-4-6"
+    assert env["ANTHROPIC_API_KEY"] == "sk-test"
+    assert env["CALLIOPE_CONTAINER"] == "1"
+    assert env["CALLIOPE_PERMISSION_MODE"] == "auto"
+    assert env["CALLIOPE_SCOPE"] == "/"
+    assert env["CALLIOPE_ANTHROPIC_DEFAULT_EFFORT"] == "medium"
+    assert env["CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS"] == "32768"
+
+
+def test_populate_context_post_run_builds_valid_atif_trajectory(tmp_path: Path) -> None:
+    agent = _make_agent(tmp_path)
+    events = [
+        {"type": "status", "timestamp": "2026-12-12T00:00:00Z", "data": {"sessionId": "sess-1"}},
+        {
+            "type": "tool_call",
+            "timestamp": "2026-12-12T00:00:01Z",
+            "data": {"id": "tc-1", "name": "shell", "arguments": {"command": "ls"}},
+        },
+        {
+            "type": "tool_result",
+            "timestamp": "2026-12-12T00:00:02Z",
+            "data": {"toolCallId": "tc-1", "name": "shell", "result": "README.md\n", "isError": False},
+        },
+        {
+            "type": "message",
+            "timestamp": "2026-12-12T00:00:03Z",
+            "data": {"role": "assistant", "content": "Done."},
+        },
+        {
+            "type": "done",
+            "timestamp": "2026-12-12T00:00:04Z",
+            "data": {"costUsd": 0.125, "inputTokens": 1200, "outputTokens": 300},
+        },
+    ]
+    (tmp_path / "calliope.jsonl").write_text(
+        "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8"
+    )
+
+    ctx = AgentContext()
+    agent.populate_context_post_run(ctx)
+
+    assert ctx.cost_usd == 0.125
+    assert ctx.n_input_tokens == 1200
+    assert ctx.n_output_tokens == 300
+
+    traj_path = tmp_path / "trajectory.json"
+    assert traj_path.is_file()
+    traj = json.loads(traj_path.read_text(encoding="utf-8"))
+    assert traj["session_id"] == "sess-1"
+    assert len(traj["steps"]) == 2
+    assert traj["steps"][0]["tool_calls"][0]["tool_call_id"] == "tc-1"
+    assert traj["steps"][0]["observation"]["results"][0]["source_call_id"] == "tc-1"
+
+
+def test_populate_context_post_run_skips_empty_steps(tmp_path: Path) -> None:
+    agent = _make_agent(tmp_path)
+    (tmp_path / "calliope.jsonl").write_text(
+        json.dumps({"type": "status", "timestamp": "2026-12-12T00:00:00Z", "data": {"message": "init"}}) + "\n",
+        encoding="utf-8",
+    )
+    ctx = AgentContext()
+    agent.populate_context_post_run(ctx)
+    assert not (tmp_path / "trajectory.json").exists()
