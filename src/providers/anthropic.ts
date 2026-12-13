@@ -191,13 +191,23 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     tools.length >= 3 ||
     anthropicMessages.length >= 6;
 
-  // Convert tools to Anthropic format with prompt-cache breakpoint on last tool
+  // Convert tools to Anthropic format with prompt-cache breakpoint on last tool.
+  // Enable GA eager_input_streaming on native Anthropic adaptive-thinking streams so
+  // large tool_use payloads stream incrementally instead of buffering silently for
+  // minutes (Anthropic SDK swallows SSE ping events, which otherwise trips the idle watchdog).
+  const enableEagerToolStreaming =
+    streaming &&
+    !limits?.bounded &&
+    !limits?.retainCompletedResponse &&
+    supportsAdaptiveThinking(model) &&
+    !config.getBaseUrl('anthropic');
   const anthropicTools: Anthropic.Tool[] = tools.map((t, idx) => ({
     name: t.name,
     description: t.description,
     input_schema: t.parameters as Anthropic.Tool.InputSchema,
+    ...(enableEagerToolStreaming ? { eager_input_streaming: true } : {}),
     ...(enablePromptCache && idx === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
-  }));
+  } as Anthropic.Tool));
 
   // Rolling prompt-cache breakpoint on the last user/tool message in multi-turn conversations
   if (enablePromptCache && anthropicMessages.length >= 2) {
