@@ -22,6 +22,7 @@ let lastCreateParams: Record<string, unknown> | null = null;
 let lastStreamParams: Record<string, unknown> | null = null;
 let mockCreateResponse: Record<string, unknown> = {};
 let mockStreamEvents: Array<Record<string, unknown>> = [];
+let mockHangAfterEvents = false;
 
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class MockAnthropic {
@@ -32,13 +33,25 @@ vi.mock('@anthropic-ai/sdk', () => ({
       }),
       stream: vi.fn(async (params: Record<string, unknown>) => {
         lastStreamParams = params;
+        let rejectPending: ((err: Error) => void) | undefined;
+        let aborted = false;
         return {
+          abort() {
+            aborted = true;
+            rejectPending?.(new Error('Request was aborted.'));
+          },
           [Symbol.asyncIterator]() {
             let index = 0;
             return {
               async next() {
+                if (aborted) throw new Error('Request was aborted.');
                 if (index < mockStreamEvents.length) {
                   return { value: mockStreamEvents[index++], done: false };
+                }
+                if (mockHangAfterEvents) {
+                  return await new Promise<IteratorResult<Record<string, unknown>>>((_, reject) => {
+                    rejectPending = reject;
+                  });
                 }
                 return { value: undefined, done: true };
               },
@@ -74,6 +87,7 @@ describe('Anthropic thinking preservation, defaults, and cache-discounted cost',
       usage: { input_tokens: 100, output_tokens: 20 },
     };
     mockStreamEvents = [];
+    mockHangAfterEvents = false;
     mockGetDiscoveredModels.mockReturnValue(undefined);
     mockGetModelMaxOutput.mockReturnValue(128000);
     delete process.env.CALLIOPE_ANTHROPIC_DEFAULT_EFFORT;
@@ -236,5 +250,37 @@ describe('Anthropic thinking preservation, defaults, and cache-discounted cost',
     );
     expect(lastStreamParams?.thinking).toBeUndefined();
     expect(lastStreamParams?.output_config).toBeUndefined();
+  });
+
+  it('aborts runaway pure-thinking streams after CALLIOPE_THINKING_TIMEOUT_MS and returns finishReason length for recovery', async () => {
+    const prevThinkingTimeout = process.env.CALLIOPE_THINKING_TIMEOUT_MS;
+    process.env.CALLIOPE_THINKING_TIMEOUT_MS = '50';
+    try {
+      mockStreamEvents = [
+        { type: 'message_start', message: { usage: { input_tokens: 120, cache_read_input_tokens: 80 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'looping...' } },
+      ];
+      mockHangAfterEvents = true;
+
+      const res = await chatAnthropic(
+        [{ role: 'user', content: 'solve hard math' }],
+        sampleTools,
+        'claude-sonnet-4-6',
+        () => {},
+      );
+      expect(res.finishReason).toBe('length');
+      expect(res.content).toBe('');
+      expect(res.toolCalls).toBeUndefined();
+      expect(res.usage).toEqual({
+        inputTokens: 200,
+        outputTokens: 0,
+        cacheReadInputTokens: 80,
+      });
+    } finally {
+      mockHangAfterEvents = false;
+      if (prevThinkingTimeout === undefined) delete process.env.CALLIOPE_THINKING_TIMEOUT_MS;
+      else process.env.CALLIOPE_THINKING_TIMEOUT_MS = prevThinkingTimeout;
+    }
   });
 });
