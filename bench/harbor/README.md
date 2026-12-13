@@ -1,0 +1,77 @@
+# Calliope CLI Harbor Benchmark Adapter
+
+Harbor (`tbench.ai`) adapter for evaluating `@calliopelabs/cli` on Terminal-Bench 2.0, SWE-bench Verified, and other Harbor registry datasets.
+
+## Setup
+
+```bash
+cd bench/harbor
+uv sync
+```
+
+## Run a Terminal-Bench 2.0 smoke test
+
+```bash
+export ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY / GOOGLE_API_KEY / OPENROUTER_API_KEY
+
+# Run 3 Terminal-Bench 2.0 tasks with Calliope CLI (published npm release)
+uv run harbor run \
+  -d terminal-bench@2.0 \
+  -a calliope_harbor.agent:CalliopeAgent \
+  -m anthropic/claude-sonnet-4-6 \
+  -l 3 -n 2
+```
+
+## Head-to-head comparison against the reference harness
+
+```bash
+# Same tasks, same model, Terminal-Bench 2.0 reference agent (terminus-2)
+uv run harbor run \
+  -d terminal-bench@2.0 \
+  -a terminus-2 \
+  -m anthropic/claude-sonnet-4-6 \
+  -l 10 -n 2
+```
+
+## Run SWE-bench Verified with the same adapter
+
+```bash
+uv run harbor run \
+  -d swe-bench/swe-bench-verified \
+  -a calliope_harbor.agent:CalliopeAgent \
+  -m anthropic/claude-sonnet-4-6 \
+  -l 5 -n 2
+```
+
+## Useful agent options (`--ak key=value`)
+
+- `version=3.17.0`: pin a published `@calliopelabs/cli` npm version (default: `latest`).
+- `local_tarball=/abs/path/to/calliopelabs-cli.tgz`: upload and install a local `npm pack` build inside each task container instead of pulling from npm.
+- `reasoning_effort=low|medium|high` (or `--effort`): forward `--reasoning-effort` to Calliope CLI.
+- `anthropic_default_effort=low|medium|high|max|off`: forward `CALLIOPE_ANTHROPIC_DEFAULT_EFFORT` inside the container.
+- `anthropic_max_output_tokens=16384`: forward `CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS` inside the container.
+- `max_cost=2.0`: hard USD spend cap per trial (`--max-cost`).
+- `max_time=600`: hard wall-clock cap in seconds (`--max-time`).
+- `max_retries=3`: retry count per tool/provider failure (`--max-retries`).
+
+On Apple Silicon hosts running x86_64 Docker task images under Rosetta emulation, pass `--agent-setup-timeout-multiplier 2` so Node/npm installation never hits Harbor's default setup timer.
+
+## Adapter tests
+
+```bash
+uv run --with pytest pytest -v tests/test_agent.py
+```
+
+## Baseline Results (`terminal-bench@2.0`, `anthropic/claude-sonnet-4-6`)
+
+10-task Terminal-Bench 2.0 slice (`-l 10`, identical tasks and model):
+
+| Harness | Pass Rate | Timeouts | Total Cost | Wall Time |
+|---|---:|---:|---:|---:|
+| Calliope CLI v1 (`eea1943`) | 4 / 10 (40%) | 4 | `$18.80` | - |
+| Calliope CLI v4 (`a151c58`) | 5 / 10 (50%) | 2 | `$4.56` | 1h 07m |
+| `terminus-2` (TB2 reference) | 5 / 10 (50%) | 4 | `$5.79` | 2h 05m |
+| **Calliope CLI (`main` @ `8b13b8f`)** | **6 / 10 (60%)** | **2** | **`$3.74`** | **1h 22m** |
+
+Repeatable local consistency suite (`node bench/agent-eval.mjs --model claude-sonnet-4-6 --runs 2`):
+- **12 / 12 (100.0%)**, **6 / 6 tasks consistent**, 0 silent stalls (>=45s), `$1.15` total (`$0.095` avg/trial).
