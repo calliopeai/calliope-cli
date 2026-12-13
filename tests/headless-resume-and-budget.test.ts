@@ -299,6 +299,93 @@ describe('headless --resume, retry visibility, and soft budget wrap-up', () => {
     expect(events.some(e => e.type === 'status' && String((e.data as { message?: string }).message).includes('LOOP GUARD'))).toBe(true);
   });
 
+  it('does not trigger LOOP GUARD during normal edit -> test cycles', async () => {
+    const seenPerCall: Message[][] = [];
+    for (let i = 1; i <= 3; i++) {
+      mockChat.mockImplementationOnce(async (_p: unknown, msgs: Message[]) => {
+        seenPerCall.push(msgs.slice());
+        return {
+          content: '',
+          toolCalls: [{ id: `ed${i}`, name: 'edit_file', arguments: { path: 'a.py', old_string: `v${i - 1}`, new_string: `v${i}` } }],
+          finishReason: 'tool_use',
+          usage: { inputTokens: 20, outputTokens: 10 },
+        };
+      });
+      mockExecuteTool.mockResolvedValueOnce({ toolCallId: `ed${i}`, result: 'Edited a.py', isError: false });
+
+      mockChat.mockImplementationOnce(async (_p: unknown, msgs: Message[]) => {
+        seenPerCall.push(msgs.slice());
+        return {
+          content: '',
+          toolCalls: [{ id: `sh${i}`, name: 'shell', arguments: { command: 'pytest' } }],
+          finishReason: 'tool_use',
+          usage: { inputTokens: 20, outputTokens: 10 },
+        };
+      });
+      mockExecuteTool.mockResolvedValueOnce({ toolCallId: `sh${i}`, result: i < 3 ? `Exit code 1\nfailed ${i}` : '3 passed', isError: false });
+    }
+    mockChat.mockImplementationOnce(async (_p: unknown, msgs: Message[]) => {
+      seenPerCall.push(msgs.slice());
+      return { content: 'All tests pass.', finishReason: 'stop', usage: { inputTokens: 20, outputTokens: 10 } };
+    });
+
+    const cap = captureStdout();
+    const code = await runHeadless({ provider: 'anthropic', model: 'claude-sonnet-4-6', prompt: 'fix tests', outputMode: 'json' });
+    const events = cap.events;
+    cap.restore();
+
+    expect(code).toBe(0);
+    expect(seenPerCall.some(msgs => msgs.some(m => typeof m.content === 'string' && m.content.includes('LOOP GUARD')))).toBe(false);
+    expect(events.some(e => e.type === 'status' && String((e.data as { message?: string }).message).includes('LOOP GUARD'))).toBe(false);
+  });
+
+  it('recovers from HTTP 400 image-policy rejection by stripping image blocks and retrying once', async () => {
+    const seenMessages: Message[][] = [];
+    mockChat
+      .mockImplementationOnce(async (_p: unknown, msgs: Message[]) => {
+        seenMessages.push(structuredClone(msgs));
+        return {
+          content: '',
+          toolCalls: [{ id: 'img1', name: 'read_file', arguments: { path: 'board.png' } }],
+          finishReason: 'tool_use',
+          usage: { inputTokens: 50, outputTokens: 15 },
+        };
+      })
+      .mockImplementationOnce(async (_p: unknown, msgs: Message[]) => {
+        seenMessages.push(structuredClone(msgs));
+        const err = Object.assign(new Error('400 Invalid prompt: your prompt was flagged as potentially violating our usage policy.'), { status: 400 });
+        throw err;
+      })
+      .mockImplementationOnce(async (_p: unknown, msgs: Message[]) => {
+        seenMessages.push(structuredClone(msgs));
+        return { content: 'Recovered by inspecting programmatically.', finishReason: 'stop', usage: { inputTokens: 60, outputTokens: 20 } };
+      });
+    mockExecuteTool.mockResolvedValueOnce({
+      toolCallId: 'img1',
+      result: '[image: board.png]',
+      content: [
+        { type: 'text', text: '[image: board.png]' },
+        { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+      ],
+      isError: false,
+    });
+
+    const cap = captureStdout();
+    const code = await runHeadless({ provider: 'openai', model: 'gpt-5.4', prompt: 'inspect board.png', outputMode: 'json' });
+    const events = cap.events;
+    cap.restore();
+
+    expect(code).toBe(0);
+    expect(seenMessages).toHaveLength(3);
+    const retryToolMsg = seenMessages[2]!.find(m => m.role === 'tool');
+    expect(Array.isArray(retryToolMsg?.content)).toBe(true);
+    expect((retryToolMsg!.content as Array<{ type: string }>).some(b => b.type === 'image')).toBe(false);
+    expect(JSON.stringify(retryToolMsg!.content)).toContain('Image omitted: provider rejected image attachment');
+    expect(events.some(e => e.type === 'status' && typeof (e.data as { usage?: unknown }).usage === 'object')).toBe(true);
+    const sysMsg = seenMessages[0]!.find(m => m.role === 'system');
+    expect(String(sysMsg?.content)).toContain('[Autonomous Headless Mode]');
+  });
+
   it('executes independent read_file tool calls concurrently in headless mode', async () => {
     mockChat
       .mockResolvedValueOnce({

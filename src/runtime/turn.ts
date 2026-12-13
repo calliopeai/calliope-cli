@@ -325,20 +325,31 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   let safetyBranch: Promise<void> | undefined;
   let softBudgetWarned = false;
   let activeWrapUpNotice: string | undefined;
-  const recentToolSigs: string[] = [];
+  const recentToolCalls: Array<{ sig: string; outputSnippet: string }> = [];
   let consecutiveToolFailures = 0;
   let pendingLoopGuardNotice: string | undefined;
+  const MUTATING_FILE_TOOLS = new Set(['write_file', 'edit_file']);
   const recordToolForLoopGuard = (call: ToolCall, result: ToolResult): void => {
     if (!options.softBudgetWarning) return;
-    const sig = `${call.name}:${JSON.stringify(call.arguments)}`;
-    recentToolSigs.push(sig);
-    if (recentToolSigs.length > 6) recentToolSigs.shift();
-    const identicalCount = recentToolSigs.filter(s => s === sig).length;
     const failed = Boolean(result.isError) || (call.name === 'shell' && /^Exit code [1-9]\d*/.test(result.result));
     consecutiveToolFailures = failed ? consecutiveToolFailures + 1 : 0;
-    if (identicalCount >= 3 || consecutiveToolFailures >= 3) {
-      pendingLoopGuardNotice = identicalCount >= 3
-        ? `[LOOP GUARD: You ran the exact same ${call.name} call ${identicalCount} times in recent steps. Stop repeating it and try a different approach.]`
+    // A successful file edit/write changes workspace state, so re-running the same
+    // build/test command afterward is normal iteration rather than a stuck loop.
+    if (MUTATING_FILE_TOOLS.has(call.name) && !failed) {
+      recentToolCalls.length = 0;
+      return;
+    }
+    const sig = `${call.name}:${JSON.stringify(call.arguments)}`;
+    const outputSnippet = (result.result || '').slice(0, 512);
+    const priorSameSig = recentToolCalls.filter(entry => entry.sig === sig);
+    const sameOutputAsPrior = priorSameSig.some(entry => entry.outputSnippet === outputSnippet);
+    recentToolCalls.push({ sig, outputSnippet });
+    if (recentToolCalls.length > 6) recentToolCalls.shift();
+    const identicalCount = priorSameSig.length + 1;
+    const stuckIdentical = identicalCount >= 3 && (failed || sameOutputAsPrior);
+    if (stuckIdentical || consecutiveToolFailures >= 3) {
+      pendingLoopGuardNotice = stuckIdentical
+        ? `[LOOP GUARD: You ran the exact same ${call.name} call ${identicalCount} times without new progress. Stop repeating it and try a different approach.]`
         : `[LOOP GUARD: ${consecutiveToolFailures} consecutive tool/command failures. Step back, read the exact error output carefully, and switch to a different strategy instead of retrying the same pattern.]`;
       if (consecutiveToolFailures >= 3) consecutiveToolFailures = 0;
     }
@@ -904,7 +915,41 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         const outboundRequest = ephemeralNotices.length
           ? { ...currentRequest, messages: [...currentRequest.messages, ...ephemeralNotices] }
           : currentRequest;
-        let response = await request(outboundRequest, primaryExtra, true, primaryOperation);
+        const isImageRejectionError = (err: unknown): boolean => {
+          const status = (err as { status?: unknown })?.status;
+          const msg = err instanceof Error ? err.message : String(err);
+          const is400 = status === 400 || /\b400\b/.test(msg);
+          return is400 && /usage policy|invalid prompt|invalid.*image|image.*invalid|unsupported image|could not process image/i.test(msg);
+        };
+        const stripImageBlocksInPlace = (msgs: Message[], reason: string): boolean => {
+          let stripped = false;
+          const notice = `[Image omitted: provider rejected image attachment (${reason.slice(0, 160)}). Inspect the image file programmatically via shell/Python instead.]`;
+          for (let i = 0; i < msgs.length; i++) {
+            const m = msgs[i]!;
+            if (!Array.isArray(m.content) || !m.content.some(b => b.type === 'image')) continue;
+            stripped = true;
+            msgs[i] = {
+              ...m,
+              content: m.content.map(b => b.type === 'image' ? { type: 'text' as const, text: notice } : b),
+            };
+          }
+          return stripped;
+        };
+        let response: LLMResponse;
+        try {
+          response = await request(outboundRequest, primaryExtra, true, primaryOperation);
+        } catch (reqError) {
+          const errMsg = reqError instanceof Error ? reqError.message : String(reqError);
+          if (!guard && !retainProviderResponse && !retainProviderRequest && isImageRejectionError(reqError) && stripImageBlocksInPlace(messages.current, errMsg)) {
+            await hostCallback('onWarning', () => options.onWarning?.(`Provider rejected image attachment (${errMsg.slice(0, 140)}); stripping image blocks and retrying.`));
+            const strippedOutbound = ephemeralNotices.length
+              ? { ...currentRequest, messages: [...messages.current, ...ephemeralNotices] }
+              : { ...currentRequest, messages: messages.current };
+            response = await request(strippedOutbound, primaryExtra, true, primaryOperation);
+          } else {
+            throw reqError;
+          }
+        }
         throwIfCancelled(signal);
         // A reply cut off by the output limit may carry a partial tool call: never run, store or repair it.
         if (options.continueOnLength && response.finishReason === 'length' && response.toolCalls?.length) response = { ...response, toolCalls: undefined };

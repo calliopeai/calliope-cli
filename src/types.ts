@@ -258,9 +258,20 @@ export const MODEL_PRICING: Record<string, { input: number; output: number }> = 
   'claude-3-5-haiku-20241022': { input: 0.8, output: 4 },
   'claude-3-opus-20240229': { input: 15, output: 75 },
   // OpenAI
+  'gpt-5.4': { input: 2.5, output: 15 },
+  'gpt-5.4-mini': { input: 0.75, output: 4.5 },
+  'gpt-5.4-nano': { input: 0.2, output: 1.25 },
+  'gpt-5': { input: 1.25, output: 10 },
+  'gpt-5-mini': { input: 0.25, output: 2 },
+  'gpt-5-nano': { input: 0.05, output: 0.4 },
+  'gpt-4.1': { input: 2, output: 8 },
+  'gpt-4.1-mini': { input: 0.4, output: 1.6 },
+  'gpt-4.1-nano': { input: 0.1, output: 0.4 },
   'gpt-4o': { input: 2.5, output: 10 },
   'gpt-4o-mini': { input: 0.15, output: 0.6 },
   'gpt-4-turbo': { input: 10, output: 30 },
+  'o3': { input: 2, output: 8 },
+  'o4-mini': { input: 1.1, output: 4.4 },
   'o1': { input: 15, output: 60 },
   'o1-mini': { input: 3, output: 12 },
   // Google
@@ -309,13 +320,24 @@ export interface CostCacheOptions {
  * Calculate cost for token usage, applying standard prompt-cache discounts
  * (0.1x for cache reads, 1.25x for cache creation) when cache token counts are reported.
  */
+function resolveModelPricing(model: string): { input: number; output: number } {
+  const exact = MODEL_PRICING[model];
+  if (exact) return exact;
+  let bestKey = '';
+  for (const key of Object.keys(MODEL_PRICING)) {
+    if (key === 'default') continue;
+    if (model.startsWith(key + '-') && key.length > bestKey.length) bestKey = key;
+  }
+  return (bestKey ? MODEL_PRICING[bestKey] : undefined) || MODEL_PRICING['default']!;
+}
+
 export function calculateCost(
   model: string,
   inputTokens: number,
   outputTokens: number,
   cache?: CostCacheOptions,
 ): number {
-  const pricing = MODEL_PRICING[model] || MODEL_PRICING['default']!;
+  const pricing = resolveModelPricing(model);
   const cacheRead = Math.max(0, cache?.cacheReadInputTokens ?? 0);
   const cacheCreation = Math.max(0, cache?.cacheCreationInputTokens ?? 0);
   const included = cache?.cacheIncludedInInput ?? true;

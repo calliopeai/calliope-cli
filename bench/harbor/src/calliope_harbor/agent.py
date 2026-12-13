@@ -341,6 +341,7 @@ class CalliopeAgent(BaseInstalledAgent):
             return
 
         done_data: dict[str, Any] = {}
+        latest_usage: dict[str, Any] = {}
         session_id = str(uuid.uuid4())
         steps: list[Step] = []
         call_to_step: dict[str, int] = {}
@@ -351,8 +352,14 @@ class CalliopeAgent(BaseInstalledAgent):
             data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
             ts = ev.get("timestamp") if isinstance(ev.get("timestamp"), str) else None
 
-            if ev_type == "status" and isinstance(data.get("sessionId"), str):
-                session_id = data["sessionId"]
+            if ev_type == "status":
+                if isinstance(data.get("sessionId"), str):
+                    session_id = data["sessionId"]
+                if isinstance(data.get("usage"), dict):
+                    latest_usage = data["usage"]
+            elif ev_type == "error":
+                if isinstance(data.get("usage"), dict):
+                    latest_usage = data["usage"]
             elif ev_type == "tool_call":
                 call_id = str(data.get("id") or f"call_{len(steps) + 1}")
                 fn_name = str(data.get("name") or "unknown")
@@ -414,9 +421,9 @@ class CalliopeAgent(BaseInstalledAgent):
         for owner_idx, results in step_results.items():
             steps[owner_idx].observation = Observation(results=results)
 
-        input_tokens = done_data.get("inputTokens")
-        output_tokens = done_data.get("outputTokens")
-        cost_usd = done_data.get("costUsd")
+        input_tokens = done_data.get("inputTokens") if "inputTokens" in done_data else latest_usage.get("inputTokens")
+        output_tokens = done_data.get("outputTokens") if "outputTokens" in done_data else latest_usage.get("outputTokens")
+        cost_usd = done_data.get("costUsd") if "costUsd" in done_data else latest_usage.get("costUsd")
 
         if isinstance(input_tokens, (int, float)):
             context.n_input_tokens = int(input_tokens)

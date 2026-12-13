@@ -120,7 +120,8 @@ describe('toResponsesInput', () => {
     expect(result[0].content[0]).toEqual({ type: 'input_text', text: 'What is in this image?' });
     expect(result[0].content[1]).toEqual({
       type: 'input_image',
-      image_url: { url: 'data:image/png;base64,base64data' },
+      image_url: 'data:image/png;base64,base64data',
+      detail: 'auto',
     });
   });
 
