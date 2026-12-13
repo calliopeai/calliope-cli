@@ -1,0 +1,459 @@
+"""Harbor installed-agent adapter for Calliope CLI (@calliopelabs/cli)."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import uuid
+from pathlib import Path
+from typing import Annotated, Any, Literal, override
+
+from pydantic import AliasChoices, Field
+
+from harbor.agents.agent_auth_resolution import (
+    ModelConnectionSpec,
+    ProviderAccess,
+    ResolvedModelConnection,
+)
+from harbor.agents.capabilities import AgentCapabilities
+from harbor.agents.installed.base import (
+    BaseInstalledAgent,
+    with_prompt_template,
+)
+from harbor.agents.installed.node_install import nvm_node_install_snippet
+from harbor.agents.options import Cli, InstalledAgentOptions
+from harbor.environments.base import BaseEnvironment
+from harbor.models.agent.context import AgentContext
+from harbor.models.model_api_format import ModelApiFormat
+from harbor.models.trajectories import (
+    Agent,
+    FinalMetrics,
+    Observation,
+    ObservationResult,
+    Step,
+    ToolCall,
+    Trajectory,
+)
+from harbor.utils.trajectory_utils import format_trajectory_json
+
+_PACKAGE_NAME = "@calliopelabs/cli"
+_NODE_MAJOR = 24
+_OUTPUT_FILENAME = "calliope.jsonl"
+_STDERR_FILENAME = "calliope.stderr.log"
+_TRAJECTORY_FILENAME = "trajectory.json"
+_REMOTE_TARBALL_PATH = "/tmp/calliope-cli-local.tgz"
+
+_PROVIDER_ALIASES: dict[str, str] = {
+    "anthropic": "anthropic",
+    "openai": "openai",
+    "google": "google",
+    "gemini": "google",
+    "vertex_ai": "google",
+    "openrouter": "openrouter",
+    "deepseek": "deepseek",
+    "groq": "groq",
+    "xai": "xai",
+    "mistral": "mistral",
+    "cerebras": "cerebras",
+    "together": "together",
+    "together_ai": "together",
+    "fireworks": "fireworks",
+    "fireworks_ai": "fireworks",
+    "huggingface": "huggingface",
+    "bedrock": "bedrock",
+    "amazon-bedrock": "bedrock",
+    "ollama": "ollama",
+    "openai-compat": "openai-compat",
+}
+
+_PROVIDER_KEY_ENV: dict[str, str] = {
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "google": "GOOGLE_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "groq": "GROQ_API_KEY",
+    "xai": "XAI_API_KEY",
+    "mistral": "MISTRAL_API_KEY",
+    "cerebras": "CEREBRAS_API_KEY",
+    "together": "TOGETHER_API_KEY",
+    "fireworks": "FIREWORKS_API_KEY",
+    "huggingface": "HUGGINGFACE_API_KEY",
+    "openai-compat": "OPENAI_COMPAT_API_KEY",
+}
+
+
+class CalliopeOptions(InstalledAgentOptions):
+    reasoning_effort: Annotated[
+        Literal["minimal", "low", "medium", "high", "xhigh", "max"] | None,
+        Cli("--reasoning-effort"),
+    ] = Field(
+        default=None,
+        validation_alias=AliasChoices("reasoning_effort", "effort"),
+        description="Reasoning effort level forwarded to Calliope CLI.",
+    )
+    max_cost: Annotated[float | None, Cli("--max-cost")] = Field(
+        default=None,
+        gt=0,
+        description="Hard USD spend cap per trial.",
+    )
+    max_time: Annotated[int | None, Cli("--max-time")] = Field(
+        default=None,
+        gt=0,
+        description="Hard wall-clock cap in seconds per trial.",
+    )
+    max_retries: Annotated[int | None, Cli("--max-retries")] = Field(
+        default=None,
+        ge=0,
+        description="Retry count on provider or tool failures.",
+    )
+    local_tarball: str | None = Field(
+        default=None,
+        description="Local path to a packed @calliopelabs/cli .tgz to upload and install instead of npm.",
+    )
+    anthropic_default_effort: Literal["low", "medium", "high", "max", "off"] | None = Field(
+        default=None,
+        description="Optional CALLIOPE_ANTHROPIC_DEFAULT_EFFORT env override inside the container.",
+    )
+    anthropic_max_output_tokens: int | None = Field(
+        default=None,
+        ge=1024,
+        description="Optional CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS env override inside the container.",
+    )
+
+
+class CalliopeAgent(BaseInstalledAgent):
+    """Harbor adapter for Calliope CLI (`@calliopelabs/cli`)."""
+
+    capabilities = AgentCapabilities(
+        base_url=True,
+        reasoning_effort=True,
+        atif=True,
+    )
+    MODEL_CONNECTION = ModelConnectionSpec(
+        supported_api_formats=[
+            ModelApiFormat.ANTHROPIC_MESSAGES,
+            ModelApiFormat.OPENAI_CHAT_COMPLETIONS,
+            ModelApiFormat.OPENAI_RESPONSES,
+            ModelApiFormat.GOOGLE_GENERATE_CONTENT,
+        ],
+        default_api_format_by_provider={
+            "anthropic": ModelApiFormat.ANTHROPIC_MESSAGES,
+            "openai": ModelApiFormat.OPENAI_CHAT_COMPLETIONS,
+            "google": ModelApiFormat.GOOGLE_GENERATE_CONTENT,
+            "gemini": ModelApiFormat.GOOGLE_GENERATE_CONTENT,
+            "default": ModelApiFormat.OPENAI_CHAT_COMPLETIONS,
+        },
+        agent_provider_access=ProviderAccess(
+            api_key_candidate_names=[
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GEMINI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "OPENAI_COMPAT_API_KEY",
+            ],
+            base_url_candidate_names=[
+                "OPENAI_COMPAT_BASE_URL",
+                "OPENAI_BASE_URL",
+                "ANTHROPIC_BASE_URL",
+            ],
+        ),
+    )
+
+    options_model = CalliopeOptions
+    options: CalliopeOptions
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "calliope-cli"
+
+    @override
+    def get_version_command(self) -> str | None:
+        return (
+            'if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh"; fi; '
+            "calliope --version"
+        )
+
+    @override
+    def parse_version(self, stdout: str) -> str:
+        text = stdout.strip().splitlines()[-1].strip()
+        for prefix in ("calliope v", "calliope ", "v"):
+            if text.startswith(prefix):
+                return text[len(prefix) :].strip()
+        return text
+
+    @override
+    async def install(self, environment: BaseEnvironment) -> None:
+        if not self.options.local_tarball and await self.is_requested_version_installed(
+            environment
+        ):
+            return
+
+        await self.ensure_system_dependencies(
+            environment, ("curl", "bash", "tar", "ca_certificates")
+        )
+
+        if self.options.local_tarball:
+            tarball = Path(self.options.local_tarball).expanduser().resolve()
+            if not tarball.is_file():
+                raise FileNotFoundError(f"local_tarball not found: {tarball}")
+            await self._upload_agent_owned_file(
+                environment, tarball, _REMOTE_TARBALL_PATH
+            )
+            install_target = shlex.quote(_REMOTE_TARBALL_PATH)
+        else:
+            version_spec = f"@{self._version}" if self._version else "@latest"
+            install_target = shlex.quote(f"{_PACKAGE_NAME}{version_spec}")
+
+        await self.exec_as_agent(
+            environment,
+            command=(
+                "set -euo pipefail; "
+                f"{nvm_node_install_snippet(_NODE_MAJOR)} && "
+                f"npm install -g {install_target} && "
+                "calliope --version"
+            ),
+        )
+
+    def _resolve_provider_and_env(
+        self, access: ResolvedModelConnection
+    ) -> tuple[str | None, str, dict[str, str]]:
+        if not self.model_name:
+            raise ValueError(
+                "Model name is required (e.g. anthropic/claude-sonnet-4-6)"
+            )
+        parsed_provider, model_id = self._parse_model_name(self.model_name)
+        raw_provider = access.provider or parsed_provider
+        env = dict(access.env)
+
+        # Normalize credential env vars expected by Calliope CLI.
+        calliope_provider = (
+            _PROVIDER_ALIASES.get(raw_provider.lower(), raw_provider.lower())
+            if raw_provider
+            else None
+        )
+
+        if access.execution_base_url:
+            if (
+                access.model_api_format == ModelApiFormat.ANTHROPIC_MESSAGES
+                or calliope_provider == "anthropic"
+            ):
+                calliope_provider = "anthropic"
+                env["ANTHROPIC_BASE_URL"] = access.execution_base_url
+                if access.api_key:
+                    env.setdefault("ANTHROPIC_API_KEY", access.api_key)
+            else:
+                calliope_provider = "openai-compat"
+                env["OPENAI_COMPAT_BASE_URL"] = access.execution_base_url
+                if access.api_key:
+                    env["OPENAI_COMPAT_API_KEY"] = access.api_key
+        elif calliope_provider and access.api_key:
+            key_var = _PROVIDER_KEY_ENV.get(calliope_provider)
+            if key_var:
+                env.setdefault(key_var, access.api_key)
+
+        if calliope_provider == "google" and "GOOGLE_API_KEY" not in env:
+            gemini_key = env.get("GEMINI_API_KEY") or self._get_env("GEMINI_API_KEY")
+            if gemini_key:
+                env["GOOGLE_API_KEY"] = gemini_key
+
+        env["CALLIOPE_CONTAINER"] = "1"
+        env["CALLIOPE_PERMISSION_MODE"] = "auto"
+        env.setdefault("CALLIOPE_SCOPE", "/")
+        env.setdefault("NO_COLOR", "1")
+        if self.options.anthropic_default_effort:
+            env["CALLIOPE_ANTHROPIC_DEFAULT_EFFORT"] = self.options.anthropic_default_effort
+        if self.options.anthropic_max_output_tokens is not None:
+            env["CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS"] = str(
+                self.options.anthropic_max_output_tokens
+            )
+        return calliope_provider, model_id, env
+
+    @override
+    @with_prompt_template
+    async def run(
+        self,
+        instruction: str,
+        environment: BaseEnvironment,
+        context: AgentContext,
+    ) -> None:
+        access = self.model_connection
+        provider, model_id, env = self._resolve_provider_and_env(access)
+
+        args: list[str] = ["calliope", "--headless", "--json", "--auto"]
+        if provider:
+            args.extend(["--provider", provider])
+        if model_id:
+            args.extend(["--model", model_id])
+
+        cli_flags = self.build_cli_flags()
+        cmd_str = shlex.join(args)
+        if cli_flags:
+            cmd_str = f"{cmd_str} {cli_flags}"
+
+        # Pass instruction via a randomized env var piped to stdin so it never
+        # appears in process argv (prevents task `pkill -f` collisions) and
+        # preserves arbitrary newlines/flags safely.
+        inst_shell_var = f"calliope_instruction_{uuid.uuid4().hex}"
+        inst_env_var = inst_shell_var.upper()
+        env[inst_env_var] = instruction
+
+        stdout_path = shlex.quote(str(self.environment_logs_dir / _OUTPUT_FILENAME))
+        stderr_path = shlex.quote(str(self.environment_logs_dir / _STDERR_FILENAME))
+        logs_dir = shlex.quote(str(self.environment_logs_dir))
+
+        command = (
+            f'{inst_shell_var}="${inst_env_var}"; '
+            f"unset {inst_env_var}; "
+            'if [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh"; fi; '
+            f"mkdir -p {logs_dir}; "
+            f'printf "%s" "${inst_shell_var}" | '
+            f"{cmd_str} > {stdout_path} 2> {stderr_path}; "
+            "status=$?; "
+            'if [ "$status" != 0 ]; then '
+            f"tail -c 4096 {stderr_path} >&2 || true; "
+            f"tail -c 4096 {stdout_path} >&2 || true; "
+            'exit "$status"; fi'
+        )
+        await self.exec_as_agent(environment, command=command, env=env)
+
+    @override
+    def populate_context_post_run(self, context: AgentContext) -> None:
+        output_path = self.logs_dir / _OUTPUT_FILENAME
+        if not output_path.is_file():
+            return
+
+        events: list[dict[str, Any]] = []
+        for raw_line in output_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict) and isinstance(parsed.get("type"), str):
+                events.append(parsed)
+
+        if not events:
+            return
+
+        done_data: dict[str, Any] = {}
+        session_id = str(uuid.uuid4())
+        steps: list[Step] = []
+        call_to_step: dict[str, int] = {}
+        step_results: dict[int, list[ObservationResult]] = {}
+
+        for ev in events:
+            ev_type = ev.get("type")
+            data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+            ts = ev.get("timestamp") if isinstance(ev.get("timestamp"), str) else None
+
+            if ev_type == "status" and isinstance(data.get("sessionId"), str):
+                session_id = data["sessionId"]
+            elif ev_type == "tool_call":
+                call_id = str(data.get("id") or f"call_{len(steps) + 1}")
+                fn_name = str(data.get("name") or "unknown")
+                raw_args = data.get("arguments")
+                arguments = raw_args if isinstance(raw_args, dict) else {"raw": raw_args}
+                tc = ToolCall(
+                    tool_call_id=call_id,
+                    function_name=fn_name,
+                    arguments=arguments,
+                )
+                step_idx = len(steps)
+                call_to_step[call_id] = step_idx
+                steps.append(
+                    Step(
+                        step_id=step_idx + 1,
+                        timestamp=ts,
+                        source="agent",
+                        model_name=self.model_name,
+                        message="",
+                        tool_calls=[tc],
+                    )
+                )
+            elif ev_type == "tool_result":
+                call_id = str(data.get("toolCallId") or "")
+                result_text = str(data.get("result") or "")
+                obs = ObservationResult(
+                    source_call_id=call_id or None,
+                    content=result_text,
+                    extra={"is_error": bool(data.get("isError"))},
+                )
+                owner_idx = call_to_step.get(call_id)
+                if owner_idx is not None:
+                    step_results.setdefault(owner_idx, []).append(obs)
+                else:
+                    step_idx = len(steps)
+                    steps.append(
+                        Step(
+                            step_id=step_idx + 1,
+                            timestamp=ts,
+                            source="system",
+                            message=result_text,
+                        )
+                    )
+            elif ev_type == "message":
+                content = str(data.get("content") or "")
+                step_idx = len(steps)
+                steps.append(
+                    Step(
+                        step_id=step_idx + 1,
+                        timestamp=ts,
+                        source="agent",
+                        model_name=self.model_name,
+                        message=content,
+                    )
+                )
+            elif ev_type == "done":
+                done_data = data
+
+        for owner_idx, results in step_results.items():
+            steps[owner_idx].observation = Observation(results=results)
+
+        input_tokens = done_data.get("inputTokens")
+        output_tokens = done_data.get("outputTokens")
+        cost_usd = done_data.get("costUsd")
+
+        if isinstance(input_tokens, (int, float)):
+            context.n_input_tokens = int(input_tokens)
+        if isinstance(output_tokens, (int, float)):
+            context.n_output_tokens = int(output_tokens)
+        if isinstance(cost_usd, (int, float)):
+            context.cost_usd = float(cost_usd)
+
+        if not steps:
+            return
+
+        trajectory = Trajectory(
+            session_id=session_id,
+            agent=Agent(
+                name=self.name(),
+                version=self.version() or "unknown",
+                model_name=self.model_name,
+            ),
+            steps=steps,
+            final_metrics=FinalMetrics(
+                total_prompt_tokens=context.n_input_tokens,
+                total_completion_tokens=context.n_output_tokens,
+                total_cost_usd=context.cost_usd,
+                total_steps=len(steps),
+                extra={
+                    k: done_data[k]
+                    for k in ("iterations", "reason", "elapsedMs", "stoppedBy")
+                    if k in done_data
+                }
+                or None,
+            ),
+        )
+        trajectory_path = self.logs_dir / _TRAJECTORY_FILENAME
+        try:
+            trajectory_path.write_text(
+                format_trajectory_json(trajectory.to_json_dict()),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            self.logger.debug("Failed to write Calliope trajectory: %s", exc)

@@ -1,0 +1,7 @@
+.venv/
+jobs/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.tgz
+*.egg-info/
