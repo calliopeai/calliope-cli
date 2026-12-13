@@ -684,9 +684,11 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       },
       // Stream internally on Anthropic adaptive-thinking and OpenAI Responses models so
       // headless runs get full output limits and avoid non-streaming idle timeouts.
+      // Because `onToken` is a silent no-op (nothing is written until `onResponse`),
+      // `onStreamReset` is safe and lets `withRetry` recover from mid-stream network drops.
       ...((resolvedProvider === 'anthropic' && supportsAdaptiveThinking(model || DEFAULT_MODELS.anthropic)) ||
           (resolvedProvider === 'openai' && requiresResponsesAPI(model || DEFAULT_MODELS.openai))
-        ? { onToken: () => {} }
+        ? { onToken: () => {}, onStreamReset: () => {} }
         : {}),
       onToolStart: call => emit({ type: 'tool_call', timestamp: now(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
       onToolResult: (call, toolResult) => emit({ type: 'tool_result', timestamp: now(), data: { toolCallId: call.id, name: call.name, result: toolResult.result, isError: !!toolResult.isError } }, outputMode),

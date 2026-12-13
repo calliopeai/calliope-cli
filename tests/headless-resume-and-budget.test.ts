@@ -384,6 +384,8 @@ describe('headless --resume, retry visibility, and soft budget wrap-up', () => {
     expect(events.some(e => e.type === 'status' && typeof (e.data as { usage?: unknown }).usage === 'object')).toBe(true);
     const sysMsg = seenMessages[0]!.find(m => m.role === 'system');
     expect(String(sysMsg?.content)).toContain('[Autonomous Headless Mode]');
+    const firstChatOpts = mockChat.mock.calls[0]?.[6] as { onStreamReset?: unknown } | undefined;
+    expect(typeof firstChatOpts?.onStreamReset).toBe('function');
   });
 
   it('executes independent read_file tool calls concurrently in headless mode', async () => {
