@@ -480,9 +480,12 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
   // A hosted workspace is not a filesystem grant to this SDK process. Its
   // caller supplies initial context through the prompt or the declared tools.
   const memoryContext = recovery || options.toolRuntime ? '' : contextGuard ? memory.buildMemoryContext(cwd, { allowPath: file => !contextGuard.check({ id: 'context', name: 'read_file', arguments: { path: file } }) }) : memory.buildMemoryContext(cwd);
-  const fullPrompt = memoryContext.trim()
+  const containerNote = !options.toolRuntime && !execution && process.env.CALLIOPE_CONTAINER === '1' && process.env.CALLIOPE_SCOPE === '/'
+    ? '\n\n[Container Environment]\nYou are running directly inside the target Linux container with root filesystem scope (/). Execute requested package installs, system configurations, and services live on this machine rather than only writing setup scripts.'
+    : '';
+  const fullPrompt = (memoryContext.trim()
     ? systemPrompt + '\n\n--- Project Context ---\n' + memoryContext
-    : systemPrompt;
+    : systemPrompt) + containerNote;
 
   let resumed: ReturnType<typeof readSessionConversation> | undefined;
   if (options.resumeSessionId) {
