@@ -516,7 +516,7 @@ describe('toResponsesInput', () => {
         role: 'user',
         content: [
           { type: 'input_text', text: 'Look at this' },
-          { type: 'input_image', image_url: { url: 'data:image/png;base64,imgdata' } },
+          { type: 'input_image', image_url: 'data:image/png;base64,imgdata', detail: 'auto' },
         ],
       },
     ]);
@@ -1522,7 +1522,7 @@ describe('toResponsesInput (multimodal user content edge cases)', () => {
         role: 'user',
         content: [
           { type: 'input_text', text: 'hello' },
-          { type: 'input_image', image_url: { url: 'data:image/png;base64,img' } },
+          { type: 'input_image', image_url: 'data:image/png;base64,img', detail: 'auto' },
         ],
       },
     ]);
@@ -1551,7 +1551,7 @@ describe('toResponsesInput (multimodal user content edge cases)', () => {
       {
         role: 'user',
         content: [
-          { type: 'input_image', image_url: { url: 'data:image/jpeg;base64,data1' } },
+          { type: 'input_image', image_url: 'data:image/jpeg;base64,data1', detail: 'auto' },
         ],
       },
     ]);
