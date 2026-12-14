@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import tomllib
 import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal, override
@@ -120,6 +121,11 @@ class CalliopeOptions(InstalledAgentOptions):
         ge=1024,
         description="Optional CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS env override inside the container.",
     )
+    soft_deadline_sec: int | None = Field(
+        default=None,
+        ge=60,
+        description="Optional CALLIOPE_SOFT_DEADLINE_SEC env override for graceful wrap-up before Harbor timeout.",
+    )
 
 
 class CalliopeAgent(BaseInstalledAgent):
@@ -217,6 +223,47 @@ class CalliopeAgent(BaseInstalledAgent):
             ),
         )
 
+    def _infer_soft_deadline_sec(self) -> int | None:
+        if self.options.soft_deadline_sec is not None:
+            return self.options.soft_deadline_sec
+        if self.options.max_time is not None:
+            return None
+        config_path = self.logs_dir.parent / "config.json"
+        if not config_path.is_file():
+            return None
+        try:
+            cfg = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        agent_cfg = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
+        raw_timeout = agent_cfg.get("override_timeout_sec") or agent_cfg.get("max_timeout_sec")
+        if not isinstance(raw_timeout, (int, float)):
+            task_cfg = cfg.get("task") if isinstance(cfg.get("task"), dict) else {}
+            task_path = task_cfg.get("path")
+            if isinstance(task_path, str) and task_path:
+                candidates: list[Path] = [Path(task_path) / "task.toml"]
+                cache_root = Path.home() / ".cache" / "harbor" / "tasks"
+                if cache_root.is_dir():
+                    candidates.extend(cache_root.glob(f"*/{task_path}/task.toml"))
+                for toml_path in candidates:
+                    if not toml_path.is_file():
+                        continue
+                    try:
+                        parsed = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+                        val = (parsed.get("agent") or {}).get("timeout_sec")
+                        if isinstance(val, (int, float)):
+                            raw_timeout = val
+                            break
+                    except (OSError, tomllib.TOMLDecodeError):
+                        continue
+        if not isinstance(raw_timeout, (int, float)) or raw_timeout < 180:
+            return None
+        mult = cfg.get("agent_timeout_multiplier") or cfg.get("timeout_multiplier") or 1.0
+        if not isinstance(mult, (int, float)) or mult <= 0:
+            mult = 1.0
+        effective = int(raw_timeout * mult)
+        return max(60, effective - 60)
+
     def _resolve_provider_and_env(
         self, access: ResolvedModelConnection
     ) -> tuple[str | None, str, dict[str, str]]:
@@ -269,6 +316,9 @@ class CalliopeAgent(BaseInstalledAgent):
             env["CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS"] = str(
                 self.options.anthropic_max_output_tokens
             )
+        soft_deadline = self._infer_soft_deadline_sec()
+        if soft_deadline is not None:
+            env["CALLIOPE_SOFT_DEADLINE_SEC"] = str(soft_deadline)
         return calliope_provider, model_id, env
 
     @override
