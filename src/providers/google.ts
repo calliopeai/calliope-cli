@@ -397,7 +397,7 @@ async function chatGoogleGenAI(
       continue;
     }
     const parts: Array<Record<string, unknown>> = typeof m.content === 'string'
-      ? (m.content ? [{ text: m.content }] : [])
+      ? [{ text: m.content }]
       : m.content.map(part => part.type === 'text'
         ? { text: part.text }
         : { inlineData: { mimeType: part.mediaType, data: part.data } });
@@ -407,10 +407,9 @@ async function chatGoogleGenAI(
         functionCall: { name: tc.name, args: tc.arguments },
         ...(savedSigs?.[tc.id] ? { thoughtSignature: savedSigs[tc.id] } : {}),
       }));
-      const modelParts = [...parts, ...callParts];
-      contents.push({ role: 'model', parts: modelParts.length > 0 ? modelParts : [{ text: '' }] });
+      contents.push({ role: 'model', parts: [...parts, ...callParts] });
     } else {
-      contents.push({ role: 'user', parts: parts.length > 0 ? parts : [{ text: '' }] });
+      contents.push({ role: 'user', parts });
     }
   }
   const declarations = tools.length > 0 ? [{ functionDeclarations: tools.map(t => ({

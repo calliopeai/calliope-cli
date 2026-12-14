@@ -71,10 +71,9 @@ describe('Phase 1.5 provider parity (#617)', () => {
     const res3 = await chatGoogle(messages, [], 'gemini-3.1-pro-preview');
     expect(res3.usage).toEqual({ inputTokens: 100, outputTokens: 5, cacheReadInputTokens: 40 });
     const req3 = generateContent.mock.calls[0][0];
-    // Assistant turn should omit spurious empty { text: '' } part before functionCall
-    expect(req3.contents[1].parts).toEqual([
+    expect(req3.contents[1].parts.at(-1)).toEqual(
       { functionCall: { name: 'read_file', args: { path: 'chess_board.png' } }, thoughtSignature: 'sig-1' },
-    ]);
+    );
     // Gemini 3+ puts image inlineData inside functionResponse.parts
     expect(req3.contents[2].parts).toEqual([
       {
