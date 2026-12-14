@@ -151,6 +151,10 @@ export interface HeadlessOptions {
   ledger?: DelegatedExecutionOptions;
   /** Resume a prior saved session conversation in headless mode (--resume <sessionId>). */
   resumeSessionId?: string;
+  /** Opt-in secondary provider/model for stuck-turn or refusal escalation (--escalate-model). */
+  escalateModel?: { provider: LLMProvider; model: string };
+  /** Opt-in independent secondary provider/model for pre-completion review (--verify-model). */
+  verifyModel?: { provider: LLMProvider; model: string };
 }
 
 // ============================================================================
@@ -235,6 +239,46 @@ export function parseHeadlessResume(args: readonly string[]): string | undefined
   const raw = (item.value === flag ? args[item.index + 1] : item.value.slice(flag.length + 1))?.trim();
   if (!raw || raw.startsWith('--')) throw new Error(`${flag} requires a session ID`);
   return raw;
+}
+
+const VALID_COUNCIL_PROVIDERS = new Set<string>([
+  'anthropic', 'openai', 'google', 'openrouter', 'deepseek', 'groq', 'xai', 'mistral',
+  'cerebras', 'together', 'fireworks', 'huggingface', 'bedrock', 'ollama', 'openai-compat',
+]);
+
+function parseProviderModelSpec(raw: string, source: string): { provider: LLMProvider; model: string } {
+  const slash = raw.indexOf('/');
+  if (slash <= 0 || slash === raw.length - 1) {
+    throw new Error(`${source} must be in <provider>/<model> format (got ${JSON.stringify(raw)})`);
+  }
+  const provider = raw.slice(0, slash).trim().toLowerCase();
+  const model = raw.slice(slash + 1).trim();
+  if (!VALID_COUNCIL_PROVIDERS.has(provider) || !model) {
+    throw new Error(`${source} has unsupported provider ${JSON.stringify(provider)}`);
+  }
+  return { provider: provider as LLMProvider, model };
+}
+
+/** Parse opt-in `--escalate-model` and `--verify-model` flags (strictly off unless requested). */
+export function parseHeadlessCouncil(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): { escalateModel?: { provider: LLMProvider; model: string }; verifyModel?: { provider: LLMProvider; model: string } } {
+  const readSpec = (flag: string, envVar: string): { provider: LLMProvider; model: string } | undefined => {
+    const found = args.map((value, index) => ({ value, index })).filter(({ value }) => value === flag || value.startsWith(flag + '='));
+    if (found.length > 1) throw new Error(`${flag} may be specified only once`);
+    const item = found[0];
+    const raw = item ? (item.value === flag ? args[item.index + 1] : item.value.slice(flag.length + 1))?.trim() : env[envVar]?.trim();
+    if (!item && !raw) return undefined;
+    if (!raw || raw.startsWith('--')) throw new Error(`${item ? flag : envVar} requires a <provider>/<model> value`);
+    return parseProviderModelSpec(raw, item ? flag : envVar);
+  };
+  const escalateModel = readSpec('--escalate-model', 'CALLIOPE_ESCALATE_MODEL');
+  const verifyModel = readSpec('--verify-model', 'CALLIOPE_VERIFY_MODEL');
+  return {
+    ...(escalateModel ? { escalateModel } : {}),
+    ...(verifyModel ? { verifyModel } : {}),
+  };
 }
 
 // ============================================================================
@@ -555,6 +599,8 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
         pruneStaleToolOutputs: true,
         autoVerifyOnMutate: !options.completionCheck && !options.answerQuestion && !options.toolRuntime,
         adaptiveEffort: options.reasoningEffort === undefined && !options.toolRuntime,
+        ...(options.escalateModel ? { escalateModel: options.escalateModel } : {}),
+        ...(options.verifyModel ? { verifyModel: options.verifyModel } : {}),
         ...(() => {
           if (clock.deadline !== null) {
             return { softClock: { startedAt: clock.started, deadline: clock.deadline } };
