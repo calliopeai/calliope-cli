@@ -304,7 +304,11 @@ class CalliopeAgent(BaseInstalledAgent):
         elif calliope_provider:
             key_var = _PROVIDER_KEY_ENV.get(calliope_provider)
             if key_var:
-                resolved_key = access.api_key or env.get(key_var) or self._get_env(key_var)
+                resolved_key = (
+                    (access.api_key if access.provider else None)
+                    or env.get(key_var)
+                    or self._get_env(key_var)
+                )
                 if resolved_key:
                     env.setdefault(key_var, resolved_key)
 

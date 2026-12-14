@@ -130,12 +130,14 @@ def test_infer_soft_deadline_from_task_toml_and_override(tmp_path: Path) -> None
 def test_resolve_google_prefix_and_cache_tokens(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "goog-secret")
     agent = _make_agent(tmp_path, model_name="google/gemini-3.1-pro-preview")
+    # When LiteLLM does not recognize the provider prefix, Harbor leaves provider=None
+    # and may populate api_key with an unrelated fallback key (e.g. OPENAI_API_KEY).
     access = SimpleNamespace(
         provider=None,
-        api_key=None,
+        api_key="sk-unrelated-openai-fallback",
         execution_base_url=None,
         model_api_format=None,
-        env={},
+        env={"OPENAI_API_KEY": "sk-unrelated-openai-fallback"},
     )
     provider, model_id, env = agent._resolve_provider_and_env(access)  # type: ignore[arg-type]
     assert provider == "google"
