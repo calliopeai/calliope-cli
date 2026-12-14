@@ -71,7 +71,7 @@ All Terminal-Bench 2.0 runs below were executed on macOS ARM64 running x86_64 Do
 
 Build the 5 general-purpose harness capabilities that separate #1 harnesses from the middle of the pack, plus Calliope's opt-in multi-model mode.
 
-### 1.1 Stale Tool-Output Pruning & Structural Compaction
+### 1.1 Stale Tool-Output Pruning & Structural Compaction (#613)
 - **Problem observed:** On 30-45 iteration tasks (`circuit-fibsqrt` 1.02M input tokens / `$2.86`, `db-wal-recovery` 776k tokens / `$0.68`, `break-filter-js-from-html` 847k tokens / `$1.09`), verbose old `shell` and `read_file` outputs remain verbatim in conversation history, inflating cost and degrading late-turn reasoning.
 - **Target files:** `src/auto-compressor.ts`, `src/runtime/turn.ts`, `src/ui/tool-output-cache.ts`.
 - **Design:**
@@ -80,7 +80,7 @@ Build the 5 general-purpose harness capabilities that separate #1 harnesses from
   - Preserve Anthropic prompt-cache prefix stability (avoid mutating the early prefix on every single turn; prune in batched watermarks so cache hit rate stays >80%).
 - **Acceptance criteria:** >=40% reduction in cumulative input tokens on 30+ iteration runs with zero regression on `bench/agent-eval.mjs` (12/12) and improved late-turn accuracy on `db-wal-recovery` / `circuit-fibsqrt`.
 
-### 1.2 Pre-Completion Self-Verification Gate
+### 1.2 Pre-Completion Self-Verification Gate (#614)
 - **Problem observed:** Multiple failures were "almost passed" 8/9 or off-by-one bugs where the model edited code and exited without verifying against the exact requirements or test runner (`adaptive-rejection-sampler` 8/9 signature mismatch, `db-wal-recovery` 5/7 missed WAL row, `count-dataset-tokens` off by 20, `break-filter-js-from-html` running `python test_outputs.py` instead of `pytest`).
 - **Target files:** `src/runtime/turn.ts`, `src/headless.ts`.
 - **Design:**
@@ -89,7 +89,7 @@ Build the 5 general-purpose harness capabilities that separate #1 harnesses from
   - Cap at 1 automatic verification pass per run so it never loops or wastes budget on clean runs.
 - **Acceptance criteria:** Unit tests verify 0 extra turns when a passing check ran after the last edit, and exactly 1 verification turn when edits went unverified.
 
-### 1.3 Persistent PTY / Background Shell Session Tool
+### 1.3 Persistent PTY / Background Shell Session Tool (#615)
 - **Problem observed:** One-shot `shell` commands cannot easily run interactive debuggers (`gdb`, REPLs), manage long-lived background servers alongside live test clients, or poll long builds without blocking on a single timeout.
 - **Target files:** `src/tools.ts`, new `src/tools/shell-session.ts` (or equivalent module), `src/permissions/`.
 - **Design:**
@@ -97,7 +97,7 @@ Build the 5 general-purpose harness capabilities that separate #1 harnesses from
   - Keep the default one-shot `shell` tool fast and unchanged for ordinary commands; expose persistent sessions when background daemons, interactive tools, or non-blocking build polling are needed.
 - **Acceptance criteria:** Full unit tests for interactive stdin/stdout round-trips, clean process-tree teardown on cancel/exit, and zero orphan processes in containers.
 
-### 1.4 Adaptive Reasoning Effort & End-to-End Deadline Pacing
+### 1.4 Adaptive Reasoning Effort & End-to-End Deadline Pacing (#616)
 - **Problem observed:**
   - On `caffe-cifar-10`, `gpt-5.4` launched an unnecessary `make test -j2` with only 10 seconds left before Harbor's 1200s hard timeout because Calliope did not know the task deadline.
   - Fixed reasoning effort either under-thinks hard synthesis turns or over-spends tokens on simple file reads.
@@ -107,7 +107,7 @@ Build the 5 general-purpose harness capabilities that separate #1 harnesses from
   - Add optional adaptive effort escalation: when a model triggers a `LOOP GUARD` or fails 2+ attempts on a task, automatically step up reasoning effort (`low` -> `medium` -> `high`) for the next turn when supported by live model metadata, and step back down once progress resumes.
 - **Acceptance criteria:** Unit tests for Harbor timeout forwarding and adaptive effort escalation/de-escalation without violating bounded/counted admission contracts.
 
-### 1.5 Four-Provider Live Parity (Anthropic, OpenAI, Google Gemini, OpenRouter/Open-Weights)
+### 1.5 Four-Provider Live Parity (Anthropic, OpenAI, Google Gemini, OpenRouter/Open-Weights) (#617)
 - **Problem observed:** Live benchmarking on OpenAI immediately exposed 6 adapter bugs (`reasoning_tokens: 0`, `toResponsesInput` image format, `cached_tokens`, `MODEL_PRICING`, multi-item text joining, 400 image rejection) that unit tests alone missed. Google Gemini, OpenRouter (GLM / DeepSeek / Qwen), and AWS Bedrock have not yet been live-benchmarked on Harbor.
 - **Target files:** `src/providers/google.ts`, `src/providers/openrouter.ts`, `src/providers/bedrock.ts`, `src/providers/index.ts`, `src/types.ts`.
 - **Design:**
@@ -115,7 +115,7 @@ Build the 5 general-purpose harness capabilities that separate #1 harnesses from
   - Fix every provider-level gap exposed (thinking/reasoning defaults, thought-signature/block replay across tool turns, multimodal tool results, `cached_tokens` & pricing, streaming idle/reset retries, and tool-argument error recovery).
 - **Acceptance criteria:** All 4 provider families complete 10-task Terminal-Bench 2.0 runs with 0 provider/harness crashes, accurate token/cache cost accounting, and competitive pass rates.
 
-### 1.6 Opt-In Multi-Model Escalation / Council Mode (Differentiator)
+### 1.6 Opt-In Multi-Model Escalation / Council Mode (Differentiator) (#618)
 - **Strict leaderboard hygiene:** Official single-model leaderboard runs MUST keep this OFF so every single-model score is 100% fair and apples-to-apples.
 - **Product differentiator:** Add an opt-in `--escalate-model` / `--council` mode for real users (and a clearly labeled multi-model benchmark track) where:
   - Routine exploration uses a fast/cheap model,
@@ -124,7 +124,7 @@ Build the 5 general-purpose harness capabilities that separate #1 harnesses from
 
 ---
 
-## 4. Phase 2: Native x86_64 Validation & Full-Suite Runs
+## 4. Phase 2: Native x86_64 Validation & Full-Suite Runs (#619)
 
 Three of Sonnet 4.6's 8 failures in the 20-task sweep (`caffe-cifar-10`, `compile-compcert`, plus `crack-7z-hash` hitting 900s right after solving) were macOS ARM64 Rosetta x86_64 CPU emulation bottlenecks, not harness bugs.
 
@@ -138,7 +138,7 @@ Three of Sonnet 4.6's 8 failures in the 20-task sweep (`caffe-cifar-10`, `compil
 
 ---
 
-## 5. Phase 3: Public Launch & Leaderboard Submissions
+## 5. Phase 3: Public Launch & Leaderboard Submissions (#619)
 
 Stay quiet publicly until Phase 1 and Phase 2 produce undeniable, third-party-verifiable numbers, then ship everything together:
 
