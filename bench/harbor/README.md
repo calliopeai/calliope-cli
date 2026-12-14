@@ -76,9 +76,14 @@ See [docs/harness-benchmark-roadmap.md](../../docs/harness-benchmark-roadmap.md)
 | Calliope CLI v6 (`8b13b8f`, `claude-sonnet-4-6`) | 6 / 10 (60%) | 2 | `$3.74` | 1h 22m |
 | Calliope CLI `v3.18.0` (`9f94ee2`, `openai/gpt-5.4`) | 4 / 10 (40%) | 2 | `$2.15`* | 1h 31m |
 | **Calliope CLI `v3.18.1` (`2c16e13`, `openai/gpt-5.4`)** | **7 / 10 (70% eff.)** | **0 on re-run** | - | - |
+| **Calliope CLI `v3.18.1` (`2c16e13`, `google/gemini-3.1-pro-preview`)** | **7 / 10 (70%)** | 1 | `$1.61`* (~`$4.07` true) | 1h 02m |
+
+Phase 1 live validation (`6a49de6`, PRs `#621`-`#626`, closing `#613`-`#618`):
+- `anthropic/claude-sonnet-4-6`: `db-wal-recovery` flipped from `0.0 -> 1.0` (28.2s, `$0.05`, 85.5% cache read) and `adaptive-rejection-sampler` passed `1.0` (`$0.41`, 85.3% cache read).
+- `google/gemini-3.1-pro-preview`: `google/` prefix resolved cleanly, `n_cache_tokens` populated, and `chess-best-move` dropped from 248.6s / 21 iters / 295k input / 31.5k output to 94.6s (-62%) / 8 iters (-62%) / 88.9k input (-70%) / 11.2k output (-65%).
 
 20-task Terminal-Bench 2.0 sweep (`-l 20`, `anthropic/claude-sonnet-4-6`, `v3.18.0` @ `9f94ee2`):
 - **12 / 20 (60.0%)** overall (`$3.63` reported, 2h 22m), including **7 / 10 (70.0%)** on tasks #11-#20.
 
 Repeatable local consistency suite (`node bench/agent-eval.mjs --model claude-sonnet-4-6 --runs 2`):
-- **12 / 12 (100.0%)**, **6 / 6 tasks consistent**, 0 silent stalls (>=45s), `$1.15` total (`$0.095` avg/trial).
+- **12 / 12 (100.0%)**, **6 / 6 tasks consistent**, 0 zero-output timeouts, `$1.115` total (`$0.093` avg/trial) on Phase 1 (`6a49de6`).

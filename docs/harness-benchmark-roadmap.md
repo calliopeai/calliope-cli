@@ -26,6 +26,14 @@ All Terminal-Bench 2.0 runs below were executed on macOS ARM64 running x86_64 Do
 | Calliope v7 (targeted) | `934bb05` (PR #606) | 2 failed tasks | **2 / 2 (100.0%)** | 0 | - | Flipped `adaptive-rejection-sampler` (9/9) & `configure-git-webserver`; effective 7/10 (#1-#10) and 5/5 (#11-#15) |
 | **Calliope `v3.18.0`** | `9f94ee2` (PR #607) | **`-l 20` (#1-#20)** | **12 / 20 (60.0%)** | 4 timeouts, 1 exit-4 | `$3.63` | 2h 22m wall time; **7 / 10 (70.0%)** on tasks #11-#20; exposed dropped `disableThinking` in `providers/index.ts` |
 | **Calliope `v3.18.1`** | `2c16e13` (PR #608/#611) | 2 targeted (`circuit-fibsqrt`, `break-filter-js`) | **0 retries / 0 180s stalls** | 0 crashes | `$2.86` (`circuit-fibsqrt`) | `eager_input_streaming` + `disableThinking` + `onStreamReset` eliminated 70s-180s+ tool-buffering stalls & exit-4 aborts; `circuit-fibsqrt` passed 100% of `test_sqrt_fib` vectors |
+| **Calliope Phase 1** | `6a49de6` (PRs #621-#626) | 2 targeted (`db-wal-recovery`, `adaptive-rejection-sampler`) | **2 / 2 (100.0%)** | **0** | `$0.46` (`$0.05` + `$0.41`) | Flipped `db-wal-recovery` (`0.0 -> 1.0`, 28.2s, 85.5% cache read); `adaptive-rejection-sampler` passed `1.0` (85.3% cache read); Harbor `n_cache_tokens` populated |
+
+### Terminal-Bench 2.0 (`google/gemini-3.1-pro-preview`)
+
+| Run | Commit / Release | Slice | Pass Rate | Exceptions | Reported Cost | Notes |
+|---|---|---|---:|---:|---:|---|
+| Calliope `v3.18.1` | `2c16e13` | `-l 10` (#1-#10) | **7 / 10 (70.0%)** | 1 timeout (`caffe-cifar-10`) | `$1.61`* (~`$4.07` true) | 1h 02m wall time, 0 provider crashes, 82% cache reads; exposed dropped multimodal tool images (`chess-best-move` took 21 turns / 31.5k out), missing Gemini 3 pricing, and `google/` Harbor prefix bug |
+| **Calliope Phase 1** | `6a49de6` (PR #626) | 2 targeted (`chess-best-move`, `build-pmars`) | **1 / 2** | **0** | `$0.51` (exact) | `google/gemini-3.1-pro-preview` resolved cleanly; `chess-best-move` dropped from 248.6s / 21 iters / 295k in / 31.5k out to **94.6s (-62%) / 8 iters (-62%) / 88.9k in (-70%) / 11.2k out (-65%)** via multimodal `functionResponse.parts`; `n_cache_tokens` populated |
 
 ### Terminal-Bench 2.0 (`openai/gpt-5.4`)
 
@@ -36,7 +44,15 @@ All Terminal-Bench 2.0 runs below were executed on macOS ARM64 running x86_64 Do
 
 ### Repeatable Local Consistency Suite (`bench/agent-eval.mjs`)
 
-- `node bench/agent-eval.mjs --model claude-sonnet-4-6 --runs 2 --concurrency 2`: **12 / 12 (100.0%)**, 6 / 6 tasks consistent, 0 silent stalls (>=45s), `$1.15` total (`$0.095` avg/trial), 65.6% native file tools vs 34.5% shell.
+- `v3.18.1` (`2c16e13`): **12 / 12 (100.0%)**, 6 / 6 tasks consistent, 0 silent stalls (>=45s), `$1.15` total (`$0.095` avg/trial), 65.6% native file tools vs 34.5% shell.
+- **Phase 1 (`6a49de6`, PRs #621-#626):** **12 / 12 (100.0%)**, 6 / 6 tasks consistent, 0 zero-output timeouts, `$1.115` total (`$0.093` avg/trial), 62.1s avg latency, 61.8% native file tools vs 37.6% shell.
+
+### Shipped Phase 1 PRs (`#613`-`#618` Complete)
+
+- **#621 (closes `#613`, `#614`, `#616`):** Batched-watermark stale tool-output pruning (`src/runtime/tool-pruning.ts`), pre-completion auto-verification gate (`autoVerifyOnMutate`), adaptive reasoning effort escalation on `LOOP GUARD`, and end-to-end Harbor deadline pacing (`CALLIOPE_SOFT_DEADLINE_SEC` inferred from `task.toml` / `config.json`).
+- **#622 (closes `#615`):** Zero-dependency persistent `shell_session` tool (`start`, `write`, `read`, `kill`, `list`) with 256 KB rolling ring buffer, idle TTL, and detached process-group teardown across POSIX/Windows.
+- **#623 (closes `#618`):** Opt-in `--escalate-model` (`CALLIOPE_ESCALATE_MODEL`) for loop-guard/refusal escalation and `--verify-model` (`CALLIOPE_VERIFY_MODEL`) for 1-shot independent read-only pre-completion verification (strictly OFF by default).
+- **#626 (closes `#617`):** Google GenAI multimodal tool-result images (`functionResponse.parts` on Gemini 3+, sibling `inlineData` on Gemini 2.x), recursive nested schema type normalization, `thinkingLevel`/`thinkingBudget`/`disableThinking` parity, shared stream idle timeout (`iterateWithIdleTimeout`), Gemini 2.5/3.x pricing and `vendor/` OpenRouter prefix pricing, OpenRouter `stream_options.include_usage` + `cached_tokens` + `reasoning`, headless cache-token telemetry, and Harbor `google/<model>` prefix + `n_cache_tokens` support.
 
 ### Shipped Harness PRs (`v3.18.0` and `v3.18.1`)
 
@@ -67,9 +83,9 @@ All Terminal-Bench 2.0 runs below were executed on macOS ARM64 running x86_64 Do
 
 ---
 
-## 3. Phase 1: Core Harness Architecture Upgrades
+## 3. Phase 1: Core Harness Architecture Upgrades (COMPLETE: PRs #621, #622, #623, #626)
 
-Build the 5 general-purpose harness capabilities that separate #1 harnesses from the middle of the pack, plus Calliope's opt-in multi-model mode.
+All 6 Phase 1 upgrades (`#613`-`#618`) are merged on `main` (`6a49de6`) with 12/12 CI green and live Harbor + `agent-eval` validation complete.
 
 ### 1.1 Stale Tool-Output Pruning & Structural Compaction (#613)
 - **Problem observed:** On 30-45 iteration tasks (`circuit-fibsqrt` 1.02M input tokens / `$2.86`, `db-wal-recovery` 776k tokens / `$0.68`, `break-filter-js-from-html` 847k tokens / `$1.09`), verbose old `shell` and `read_file` outputs remain verbatim in conversation history, inflating cost and degrading late-turn reasoning.
