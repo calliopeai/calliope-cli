@@ -192,8 +192,9 @@ export async function chat(
     limits.priceCeiling = Object.freeze({ ...ceiling! });
   }
   if (limits.reasoningEffort !== undefined && actualProvider !== 'anthropic' &&
+      actualProvider !== 'google' && actualProvider !== 'openrouter' &&
       !(actualProvider === 'openai' && requiresResponsesAPI(actualModel)))
-    throw new ExecutionLimitError('authority', 'Explicit reasoning effort requires a native Anthropic or OpenAI Responses adapter.');
+    throw new ExecutionLimitError('authority', 'Explicit reasoning effort requires a native Anthropic or OpenAI Responses, Google Gemini, or OpenRouter adapter.');
   let health: { store: HealthStore; target: ReturnType<typeof providerTarget> } | undefined;
   let quarantineHalt: string | undefined;
   try {

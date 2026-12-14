@@ -463,6 +463,7 @@ async function getGoogleModels(options: ModelFetchOptions = {}): Promise<ModelIn
         description: model.description || 'Google Gemini model',
         contextLength: positiveLimit(model.inputTokenLimit),
         maxOutputTokens: positiveLimit(model.outputTokenLimit),
+        ...(capability(model.thinking) === true ? { reasoningEfforts: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'> } : {}),
         capabilities: { chat: stringList(model.supportedGenerationMethods)?.includes('generateContent'), thinking: capability(model.thinking) },
       }))
       .sort((a, b) => geminiOrder(a.id, b.id)); // Newest first
@@ -1132,6 +1133,7 @@ const DEFAULT_CONTEXT_LIMITS: Record<string, number> = {
   'o1': 200000,
   'o3': 200000,
   'o4': 200000,
+  'gemini-3': 1048576,
   'gemini-2': 1000000,
   'gemini-1.5': 1000000,
   'llama-3.3': 128000,
@@ -1213,6 +1215,8 @@ const DEFAULT_MAX_OUTPUT: Record<string, number> = {
   'o3': 100000,
   'gpt-4o': 16384,
   'gpt-4': 8192,
+  'gemini-3': 65536,
+  'gemini-2.5': 65536,
   'gemini-2': 8192,
   'gemini-1.5': 8192,
   'amazon.ergo': 131072,
