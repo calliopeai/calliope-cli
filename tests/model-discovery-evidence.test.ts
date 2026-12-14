@@ -11,9 +11,15 @@ beforeEach(() => {
 });
 afterEach(() => { clearModelCache(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it.each(['anthropic', 'google'] as const)('%s strict discovery never reports an emergency fallback as live evidence', async provider => {
+it('google strict discovery never reports an emergency fallback as live evidence', async () => {
   // Non-strict offline behavior remains available, including its cache.
-  expect((await getAvailableModels(provider, { quiet: true })).length).toBeGreaterThan(0);
-  await expect(getAvailableModels(provider, { quiet: true, throwOnError: true })).rejects.toThrow();
+  expect((await getAvailableModels('google', { quiet: true })).length).toBeGreaterThan(0);
+  await expect(getAvailableModels('google', { quiet: true, throwOnError: true })).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('anthropic returns empty on non-strict failure and rejects on strict discovery without hardcoded IDs', async () => {
+  expect(await getAvailableModels('anthropic', { quiet: true })).toEqual([]);
+  await expect(getAvailableModels('anthropic', { quiet: true, throwOnError: true })).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(2);
 });

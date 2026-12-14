@@ -15,6 +15,39 @@ import { createHash } from 'node:crypto';
 import { ModelDiscoveryError, compatibleMetadata, anthropicMetadata, openRouterPricing, capability, positiveLimit, price, stringList, validateModels, type ModelInfo, type ModelCapabilities } from './models/index.js';
 export type { ModelInfo, ModelCapabilities } from './models/index.js';
 
+import {
+  CLAUDE_TIERS,
+  isClaudeTier,
+  matchesClaudeTier,
+  normalizeClaudeTier,
+  rankClaudeTierModels as rankClaudeTierModelsWithRegion,
+  resolveClaudeTierModel as resolveClaudeTierModelWithRegion,
+  type ClaudeTier,
+} from './models/claude-tiers.js';
+export { CLAUDE_TIERS, isClaudeTier, matchesClaudeTier, normalizeClaudeTier, type ClaudeTier };
+
+/** Return discovered models in the requested Claude tier ranked newest-first (without mutating input). */
+export function rankClaudeTierModels(
+  models: readonly ModelInfo[],
+  tier: ClaudeTier,
+  provider: 'anthropic' | 'bedrock',
+  bedrockRegion?: string,
+): ModelInfo[] {
+  const region = bedrockRegion ?? (provider === 'bedrock' ? (config.getProviderCred('bedrock').region || 'us-east-1') : 'us-east-1');
+  return rankClaudeTierModelsWithRegion(models, tier, provider, region);
+}
+
+/** Resolve a Claude tier name (`haiku`, `sonnet`, `opus`) to the newest discovered model. */
+export function resolveClaudeTierModel(
+  models: readonly ModelInfo[],
+  tier: ClaudeTier,
+  provider: 'anthropic' | 'bedrock',
+  bedrockRegion?: string,
+): ModelInfo | undefined {
+  const region = bedrockRegion ?? (provider === 'bedrock' ? (config.getProviderCred('bedrock').region || 'us-east-1') : 'us-east-1');
+  return resolveClaudeTierModelWithRegion(models, tier, provider, region);
+}
+
 const DEBUG = process.env.CALLIOPE_DEBUG === '1';
 
 export interface ModelFetchOptions {
@@ -329,7 +362,7 @@ async function loadAvailableModels(provider: LLMProvider, options: ModelFetchOpt
   try {
     switch (provider) {
       case 'anthropic':
-        models = await getAnthropicModels(options);
+        models = await getAnthropicModels();
         break;
       case 'google':
         models = await getGoogleModels(options);
@@ -390,34 +423,22 @@ async function loadAvailableModels(provider: LLMProvider, options: ModelFetchOpt
 /**
  * Get Anthropic models dynamically from API
  */
-async function getAnthropicModels(options: ModelFetchOptions = {}): Promise<ModelInfo[]> {
+async function getAnthropicModels(): Promise<ModelInfo[]> {
   const apiKey = config.getApiKey('anthropic');
   if (!apiKey) throw new Error('Anthropic API key not configured');
 
-  try {
-    const models = await modelPages<{ id: string; display_name?: string; created_at?: string; max_input_tokens?: number; max_tokens?: number; capabilities?: { image_input?: unknown; thinking?: unknown; structured_outputs?: unknown } }>(
-      `${(config.getBaseUrl('anthropic') || 'https://api.anthropic.com').replace(/\/v1\/?$/, '').replace(/\/$/, '')}/v1/models`, 'anthropic', { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' });
+  const models = await modelPages<{ id: string; display_name?: string; created_at?: string; max_input_tokens?: number; max_tokens?: number; capabilities?: { image_input?: unknown; thinking?: unknown; structured_outputs?: unknown } }>(
+    `${(config.getBaseUrl('anthropic') || 'https://api.anthropic.com').replace(/\/v1\/?$/, '').replace(/\/$/, '')}/v1/models`, 'anthropic', { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' });
 
-    return models
-      .filter(model => model.id.startsWith('claude'))
-      .sort((a, b) => releaseOrder(Date.parse(a.created_at ?? ''), Date.parse(b.created_at ?? ''), a.id, b.id)) // Newest first
-      .map(model => ({
-        id: model.id,
-        name: model.display_name || formatModelName(model.id),
-        description: getAnthropicModelDescription(model.id),
-        ...anthropicMetadata(model),
-      }));
-  } catch (error) {
-    // Emergency fallback when the API is unreachable. Keep these as the current
-    // shipping models — discovery is the source of truth; this is the offline net.
-    if (options.throwOnError) throw error;
-    logModelDetectionWarning('Failed to fetch Anthropic models, using fallback list', error, options);
-    return [
-      { id: 'claude-opus-5', name: 'Claude Opus 5', description: 'Most capable model', contextLength: 1000000 },
-      { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', description: 'Balanced intelligence and speed', contextLength: 1000000 },
-      { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', description: 'Fast and affordable', contextLength: 200000 },
-    ].map(model => ({ ...model, evidence: { source: 'emergency' as const, at: new Date().toISOString() } }));
-  }
+  return models
+    .filter(model => model.id.startsWith('claude'))
+    .sort((a, b) => releaseOrder(Date.parse(a.created_at ?? ''), Date.parse(b.created_at ?? ''), a.id, b.id)) // Newest first
+    .map(model => ({
+      id: model.id,
+      name: model.display_name || formatModelName(model.id),
+      description: getAnthropicModelDescription(model.id),
+      ...anthropicMetadata(model),
+    }));
 }
 
 function formatModelName(modelId: string): string {
@@ -1100,6 +1121,12 @@ export async function preWarmModelCache(parentSignal?: AbortSignal): Promise<voi
 export function getModelInfo(provider: LLMProvider, modelId: string): ModelInfo | undefined {
   const cached = modelCache.get(provider);
   if (!cached || cached.target !== modelCacheTarget(provider) || Date.now() - cached.timestamp >= CACHE_DURATION) return undefined;
+  // Resolve Claude tier aliases (`haiku`, `sonnet`, `opus`) against cached models.
+  const tier = (provider === 'anthropic' || provider === 'bedrock') ? normalizeClaudeTier(modelId) : undefined;
+  if (tier) {
+    const resolved = resolveClaudeTierModel(cached.models, tier, provider as 'anthropic' | 'bedrock');
+    return resolved ? structuredClone(resolved) : undefined;
+  }
   // Exact match first.
   const exact = cached.models.find(m => m.id === modelId || m.aliases?.includes(modelId));
   if (exact) return structuredClone(exact);

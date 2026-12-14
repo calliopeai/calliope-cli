@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as config from '../config.js';
 import { getAvailableModels, getDiscoveredModels, getPreviousDiscoveredModels, resolveModelAlias } from '../model-detection.js';
+import { matchesClaudeTier, normalizeClaudeTier, resolveClaudeTierModel } from '../models/claude-tiers.js';
 import { HealthStore, providerTarget, isDeclaredPrivate, summarizeHealth, healthFailure, healthOutcome, type HealthProvider } from '../health/index.js';
 import { capability, isReasoningEffort, ModelDiscoveryError, type ModelInfo, type ModelCapabilities } from '../models/index.js';
 import { requiresResponsesAPI } from '../providers/openai.js';
@@ -94,7 +95,10 @@ export async function selectRoute(request: RoutingRequest): Promise<RoutingDecis
   if (pin && !names.includes(pin.provider as HealthProvider)) {
     decision.reason = 'Provider-specific history has unknown or conflicting protocol owners. Start with normalized history before routing.'; return decision;
   }
-  if (pin && (request.provider !== 'auto' && request.provider !== pin.provider || request.model && pin.model && request.model !== pin.model)) {
+  const requestedTierForPin = normalizeClaudeTier(request.model);
+  const pinModelMatches = !request.model || !pin?.model || request.model === pin.model
+    || (requestedTierForPin !== undefined && (pin.provider === 'anthropic' || pin.provider === 'bedrock') && matchesClaudeTier(pin.model, requestedTierForPin, pin.provider));
+  if (pin && (request.provider !== 'auto' && request.provider !== pin.provider || !pinModelMatches)) {
     decision.reason = 'Provider-specific history requires its original provider/model. Start a new session or branch with normalized history before switching.'; return decision;
   }
   if (pin) decision.mode = 'protocol-pinned';
@@ -131,10 +135,15 @@ export async function selectRoute(request: RoutingRequest): Promise<RoutingDecis
   for (const provider of providers) {
     if (request.signal?.aborted || overall.aborted) break;
     const target = providerTarget(provider);
-    const preferredModel = request.model ?? pin?.model ?? (smart?undefined:config.getProviderCred(provider).model || undefined);
-    if (preferredModel && (typeof preferredModel !== 'string' || preferredModel.length > 512 || /[\x00-\x1f\x7f]/.test(preferredModel))) {
+    const isTierProvider = provider === 'anthropic' || provider === 'bedrock';
+    const rawPreferredModel = (pin?.model && requestedTierForPin && isTierProvider && matchesClaudeTier(pin.model, requestedTierForPin, provider))
+      ? pin.model
+      : (request.model ?? pin?.model ?? (smart ? undefined : config.getProviderCred(provider).model || undefined));
+    if (rawPreferredModel && (typeof rawPreferredModel !== 'string' || rawPreferredModel.length > 512 || /[\x00-\x1f\x7f]/.test(rawPreferredModel))) {
       exclude(provider, 'invalid-model-preference'); continue;
     }
+    const requestedTier = isTierProvider ? normalizeClaudeTier(rawPreferredModel) : undefined;
+    let preferredModel = rawPreferredModel;
     const health = store ? summarizeHealth(events, target, store.settings) : undefined;
     if (!explicit && target.credentials === 'missing') { exclude(provider, 'missing-configuration'); continue; }
     if (!explicit && health?.quarantine.active) { exclude(provider, 'quarantined'); continue; }
@@ -157,18 +166,33 @@ export async function selectRoute(request: RoutingRequest): Promise<RoutingDecis
       exclude(provider, `discovery-${outcome}`);
       if (signal.aborted && (request.signal?.aborted || overall.aborted)) break;
       if (error instanceof ModelDiscoveryError || error instanceof SyntaxError || (error instanceof TypeError && healthFailure(error).failure !== 'network')) { exclude(provider, 'invalid-discovery-response'); continue; }
+      // Tier names require live discovery and must never be dispatched verbatim.
+      if (requestedTier) { exclude(provider, 'tier-discovery-unavailable', rawPreferredModel); continue; }
       // Explicit selections remain usable on endpoints that lack a models API.
       // This exception never applies to successful negative discovery evidence.
       if (!explicit || !preferredModel) continue;
-      const previous = getPreviousDiscoveredModels(provider)?.find(model => model.id === preferredModel || model.aliases?.includes(preferredModel));
+      const targetModel = preferredModel;
+      const previous = getPreviousDiscoveredModels(provider)?.find(model => model.id === targetModel || model.aliases?.includes(targetModel));
       const negative = previous && mismatch(previous, needs);
-      if (negative) { exclude(provider, `previous-${negative}`, preferredModel); continue; }
-      models = [{ id: preferredModel }]; evidence = 'explicit-unverified';
+      if (negative) { exclude(provider, `previous-${negative}`, targetModel); continue; }
+      models = [{ id: targetModel }]; evidence = 'explicit-unverified';
     }
-    if (preferredModel && evidence === 'live' && !models.some(model => model.id === preferredModel || model.aliases?.includes(preferredModel))) {
-      try { const alias = await resolveModelAlias(provider, preferredModel, signal); if (alias) models = [...models.filter(model => model.id !== alias.id), alias]; }
-      catch { exclude(provider, 'alias-discovery-failed', preferredModel); }
-      if (signal.aborted && (request.signal?.aborted || overall.aborted)) break;
+    if (evidence === 'live' && requestedTier) {
+      const region = provider === 'bedrock' ? (config.getProviderCred('bedrock').region || 'us-east-1') : 'us-east-1';
+      const resolved = resolveClaudeTierModel(models, requestedTier, provider as 'anthropic' | 'bedrock', region);
+      if (!resolved) { exclude(provider, 'tier-not-in-live-discovery', rawPreferredModel); continue; }
+      preferredModel = resolved.id;
+    } else if (evidence === 'live' && !preferredModel && !smart && isTierProvider) {
+      const region = provider === 'bedrock' ? (config.getProviderCred('bedrock').region || 'us-east-1') : 'us-east-1';
+      const defaultSonnet = resolveClaudeTierModel(models, 'sonnet', provider as 'anthropic' | 'bedrock', region);
+      if (defaultSonnet) preferredModel = defaultSonnet.id;
+    } else if (preferredModel && evidence === 'live') {
+      const targetModel = preferredModel;
+      if (!models.some(model => model.id === targetModel || model.aliases?.includes(targetModel))) {
+        try { const alias = await resolveModelAlias(provider, targetModel, signal); if (alias) models = [...models.filter(model => model.id !== alias.id), alias]; }
+        catch { exclude(provider, 'alias-discovery-failed', targetModel); }
+        if (signal.aborted && (request.signal?.aborted || overall.aborted)) break;
+      }
     }
     if (privatePolicy && !isDeclaredPrivate(provider)) { exclude(provider, 'outside-private-policy'); continue; }
     if (target.key !== providerTarget(provider).key || (evidence === 'live' && !getDiscoveredModels(provider))) {

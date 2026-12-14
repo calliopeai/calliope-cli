@@ -8,6 +8,7 @@ import { StreamFramingWitness } from './stream-framing.js';
 import Anthropic from '@anthropic-ai/sdk';
 import {createHash} from 'node:crypto';
 import {getDiscoveredModels} from '../model-detection.js';
+import {normalizeClaudeTier, resolveClaudeTierModel} from '../models/claude-tiers.js';
 import {isReasoningEffort} from '../models/index.js';
 import {ExecutionLimitError} from '../execution/types.js';
 import {validateInputCount,type InputCount} from '../execution/billing.js';
@@ -51,9 +52,14 @@ function toAnthropicContent(content: MessageContent): Anthropic.MessageParam['co
  * them to avoid a 400.
  */
 export function supportsAdaptiveThinking(model: string): boolean {
-  const discovered = getDiscoveredModels('anthropic')?.find(m => m.id === model || m.aliases?.includes(model));
+  const tier = normalizeClaudeTier(model);
+  const discoveredList = getDiscoveredModels('anthropic');
+  const discovered = tier
+    ? resolveClaudeTierModel(discoveredList ?? [], tier, 'anthropic')
+    : discoveredList?.find(m => m.id === model || m.aliases?.includes(model));
   if (discovered?.capabilities?.adaptiveThinking !== undefined) return discovered.capabilities.adaptiveThinking;
-  const m = model.toLowerCase();
+  if (tier && !discovered) return tier === 'sonnet' || tier === 'opus';
+  const m = (discovered?.id ?? model).toLowerCase();
   return /claude-opus-(4-[678]|5)/.test(m)
     || /claude-sonnet-(4-6|5)/.test(m)
     || m.includes('claude-fable-5')

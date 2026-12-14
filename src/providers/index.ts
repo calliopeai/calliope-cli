@@ -14,6 +14,8 @@ import { StreamAttempt, MAX_STREAM_ATTEMPTS } from './stream-attempt.js';
 import { CompletedResponseInterruptedError, throwUnverifiedStreamFailure } from './response-retention.js';
 import type { Message, Tool, LLMResponse, LLMProvider } from '../types.js';
 import { DEFAULT_MODELS } from '../types.js';
+import { getDiscoveredModels } from '../model-detection.js';
+import { normalizeClaudeTier, resolveClaudeTierModel } from '../models/claude-tiers.js';
 import { validateLLMResponse, type StreamCallback, type RetryCallback, type ChatOptions, type AdapterLimits } from './types.js';
 export {deepSeekReasoning,toDeepSeekMessages,MAX_DEEPSEEK_REASONING_BYTES} from './deepseek-reasoning.js';
 import { cancellable, throwIfCancelled } from '../cancellation.js';
@@ -180,7 +182,16 @@ export async function chat(
     ...(responseWriter ? { retainCompletedResponse: true } : {}) };
   const attemptBudget = options?.attemptBudget;
   const actualProvider = selectProvider(provider);
-  const actualModel = model || DEFAULT_MODELS[actualProvider];
+  const requestedModel = model || DEFAULT_MODELS[actualProvider];
+  const requestedTier = (actualProvider === 'anthropic' || actualProvider === 'bedrock') ? normalizeClaudeTier(requestedModel) : undefined;
+  const actualModel = (requestedTier && (actualProvider === 'anthropic' || actualProvider === 'bedrock')
+    ? resolveClaudeTierModel(
+      getDiscoveredModels(actualProvider) ?? [],
+      requestedTier,
+      actualProvider,
+      actualProvider === 'bedrock' ? (config.getProviderCred('bedrock').region || 'us-east-1') : 'us-east-1',
+    )?.id
+    : undefined) || requestedModel;
   const subscription = actualProvider === 'openai' && chatGPTSelected();
   if (subscription) assertChatGPTLimits(limits);
   if (!subscription && messages.some(m => (m.providerMetadata?.openai as { chatgpt?: unknown } | undefined)?.chatgpt))
