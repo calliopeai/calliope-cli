@@ -14,6 +14,7 @@ provider backends, and a small, tested command surface.
 - [Local models](./local-models.md) — how the harness adapts to self-hosted 7-70B models
 - [Repository instructions](./instructions.md) — scoped AGENTS.md, trust, provenance and reload
 - [Next-version roadmap](https://github.com/calliopeai/calliope-cli/issues/254) — priorities, milestones and release gates
+- [Harness & benchmark roadmap](./harness-benchmark-roadmap.md) — Terminal-Bench / Harness-Bench baselines and Phase 1-3 plan
 - [Features](./features.md) — the full v3 feature set (and what was removed)
 - [Shared runtime](./runtime.md) — client adapters, cancellation, budgets and exit semantics
 - [Goal planning](./goal-planning.md) — proposed graphs, human approval, shared limits and recovery
