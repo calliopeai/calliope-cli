@@ -108,7 +108,7 @@ export interface LLMResponse {
 // Keep these current so the no-key / offline path doesn't point at a retired model.
 export const DEFAULT_MODELS: Record<LLMProvider, string> = {
   anthropic: 'claude-sonnet-4-6',
-  google: 'gemini-2.0-flash',
+  google: 'gemini-2.5-flash',
   openai: 'gpt-4o',
   together: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
   openrouter: 'anthropic/claude-sonnet-4',
@@ -275,9 +275,25 @@ export const MODEL_PRICING: Record<string, { input: number; output: number }> = 
   'o1': { input: 15, output: 60 },
   'o1-mini': { input: 3, output: 12 },
   // Google
+  'gemini-3.1-pro-preview': { input: 2, output: 12 },
+  'gemini-3.1-pro': { input: 2, output: 12 },
+  'gemini-3-pro-preview': { input: 2, output: 12 },
+  'gemini-3-pro': { input: 2, output: 12 },
+  'gemini-3-flash-preview': { input: 0.5, output: 3 },
+  'gemini-3-flash': { input: 0.5, output: 3 },
+  'gemini-3.1-flash-lite-preview': { input: 0.25, output: 1.5 },
+  'gemini-3.1-flash-lite': { input: 0.25, output: 1.5 },
+  'gemini-2.5-pro': { input: 1.25, output: 10 },
+  'gemini-2.5-flash': { input: 0.3, output: 2.5 },
+  'gemini-2.5-flash-lite': { input: 0.1, output: 0.4 },
   'gemini-2.0-flash': { input: 0.1, output: 0.4 },
   'gemini-1.5-pro': { input: 1.25, output: 5 },
   'gemini-1.5-flash': { input: 0.075, output: 0.3 },
+  // DeepSeek / xAI / Open-weight (direct or OpenRouter)
+  'deepseek-chat': { input: 0.27, output: 1.1 },
+  'deepseek-reasoner': { input: 0.55, output: 2.19 },
+  'grok-4': { input: 3, output: 15 },
+  'grok-4.1-fast': { input: 0.2, output: 0.5 },
   // Mistral
   'mistral-large-latest': { input: 2, output: 6 },
   'mistral-small-latest': { input: 0.2, output: 0.6 },
@@ -320,7 +336,7 @@ export interface CostCacheOptions {
  * Calculate cost for token usage, applying standard prompt-cache discounts
  * (0.1x for cache reads, 1.25x for cache creation) when cache token counts are reported.
  */
-function resolveModelPricing(model: string): { input: number; output: number } {
+function lookupModelPricing(model: string): { input: number; output: number } | undefined {
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   let bestKey = '';
@@ -328,7 +344,20 @@ function resolveModelPricing(model: string): { input: number; output: number } {
     if (key === 'default') continue;
     if (model.startsWith(key + '-') && key.length > bestKey.length) bestKey = key;
   }
-  return (bestKey ? MODEL_PRICING[bestKey] : undefined) || MODEL_PRICING['default']!;
+  return bestKey ? MODEL_PRICING[bestKey] : undefined;
+}
+
+function resolveModelPricing(model: string): { input: number; output: number } {
+  const direct = lookupModelPricing(model);
+  if (direct) return direct;
+  // Support OpenRouter vendor-prefixed IDs such as "google/gemini-3.1-pro-preview"
+  // or "anthropic/claude-sonnet-4-6" when the full ID is not listed verbatim.
+  const slash = model.indexOf('/');
+  if (slash > 0 && slash < model.length - 1) {
+    const stripped = lookupModelPricing(model.slice(slash + 1));
+    if (stripped) return stripped;
+  }
+  return MODEL_PRICING['default']!;
 }
 
 export function calculateCost(

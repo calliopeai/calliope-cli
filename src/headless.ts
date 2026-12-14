@@ -586,7 +586,7 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       reservedToolNames: new Set(getTools().map((t) => t.name)),
     });
   }
-  const cumulativeUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+  const cumulativeUsage = { inputTokens: 0, outputTokens: 0, costUsd: 0, cacheReadInputTokens: 0 };
   try {
     const result = await runTurn({
       ...(recovery ? { recovery } : {}),
@@ -732,20 +732,35 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       onUsage: (response, _input, cost) => {
         cumulativeUsage.inputTokens += response.usage?.inputTokens ?? 0;
         cumulativeUsage.outputTokens += response.usage?.outputTokens ?? 0;
+        cumulativeUsage.cacheReadInputTokens += response.usage?.cacheReadInputTokens ?? 0;
         cumulativeUsage.costUsd += cost;
         if (outputMode === 'json') {
-          emit({ type: 'status', timestamp: now(), data: { message: 'usage', usage: { ...cumulativeUsage } } }, outputMode);
+          emit({
+            type: 'status',
+            timestamp: now(),
+            data: {
+              message: 'usage',
+              usage: {
+                inputTokens: cumulativeUsage.inputTokens,
+                outputTokens: cumulativeUsage.outputTokens,
+                costUsd: cumulativeUsage.costUsd,
+                ...(cumulativeUsage.cacheReadInputTokens > 0 ? { cacheReadInputTokens: cumulativeUsage.cacheReadInputTokens } : {}),
+              },
+            },
+          }, outputMode);
         }
       },
       onResponse: response => {
         if (!response.toolCalls?.length) emit({ type: 'message', timestamp: now(), data: { role: 'assistant', content: response.content } }, outputMode);
       },
-      // Stream internally on Anthropic adaptive-thinking and OpenAI Responses models so
-      // headless runs get full output limits and avoid non-streaming idle timeouts.
+      // Stream internally on Anthropic adaptive-thinking, OpenAI Responses, Google Gemini,
+      // and OpenRouter so headless runs get full output limits and recover from idle stalls.
       // Because `onToken` is a silent no-op (nothing is written until `onResponse`),
       // `onStreamReset` is safe and lets `withRetry` recover from mid-stream network drops.
       ...((resolvedProvider === 'anthropic' && supportsAdaptiveThinking(model || DEFAULT_MODELS.anthropic)) ||
-          (resolvedProvider === 'openai' && requiresResponsesAPI(model || DEFAULT_MODELS.openai))
+          (resolvedProvider === 'openai' && requiresResponsesAPI(model || DEFAULT_MODELS.openai)) ||
+          resolvedProvider === 'google' ||
+          resolvedProvider === 'openrouter'
         ? { onToken: () => {}, onStreamReset: () => {} }
         : {}),
       onToolStart: call => emit({ type: 'tool_call', timestamp: now(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
@@ -776,7 +791,9 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       process.stderr.write(message + '\n');
     }
     emit({ type: 'done', timestamp: now(), data: { iterations: result.iterations, reason: stoppedBy ? 'budget' : result.reason,
-      ...(result.verification && !stoppedBy ? { verification: result.verification } : {}), ...summary(result.totals, stoppedBy) } }, outputMode);
+      ...(result.verification && !stoppedBy ? { verification: result.verification } : {}),
+      ...(cumulativeUsage.cacheReadInputTokens > 0 ? { cacheReadInputTokens: cumulativeUsage.cacheReadInputTokens } : {}),
+      ...summary(result.totals, stoppedBy) } }, outputMode);
     if (stoppedBy) return CAP_EXIT_CODE;
     return result.reason === 'cancelled' ? 130 : result.reason === 'budget' ? BUDGET_EXIT_CODE : result.reason === 'completed' ? 0 : 4;
   } catch (error) {

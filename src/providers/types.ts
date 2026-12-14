@@ -259,3 +259,60 @@ export function normalizeFinishReason(reason: string | null | undefined, hasTool
   if (value && ['length', 'max_tokens', 'max_output_tokens', 'incomplete', 'model_context_window_exceeded', 'pause_turn'].includes(value)) return 'length';
   return hasTools || value === 'tool_use' || value === 'tool_calls' ? 'tool_use' : 'stop';
 }
+
+export interface StreamIdleWatchdog {
+  readonly signal: AbortSignal;
+  readonly idleTimeoutMs: number;
+  arm(): void;
+  clear(): void;
+  timedOut(): boolean;
+  dispose(): void;
+}
+
+/**
+ * Guard SSE streams against silent network stalls using CALLIOPE_STREAM_IDLE_TIMEOUT_MS
+ * (default 180s; set to 0/off/none to disable). Links to the caller's AbortSignal so
+ * explicit cancellation stays distinct from an idle timeout.
+ */
+export function createStreamIdleWatchdog(parentSignal?: AbortSignal): StreamIdleWatchdog {
+  const env = process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS?.trim().toLowerCase();
+  const idleTimeoutMs = (() => {
+    if (env === '0' || env === 'off' || env === 'none') return 0;
+    const raw = Number(env);
+    return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
+  })();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stalled = false;
+  const onParentAbort = () => {
+    if (timer) { clearTimeout(timer); timer = undefined; }
+    controller.abort(parentSignal?.reason);
+  };
+  if (parentSignal) {
+    if (parentSignal.aborted) onParentAbort();
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const clear = () => {
+    if (timer) { clearTimeout(timer); timer = undefined; }
+  };
+  const arm = () => {
+    clear();
+    if (idleTimeoutMs <= 0 || controller.signal.aborted) return;
+    timer = setTimeout(() => {
+      stalled = true;
+      controller.abort(new Error(`Provider stream stalled with no events for ${Math.round(idleTimeoutMs / 1000)}s`));
+    }, idleTimeoutMs);
+  };
+  const dispose = () => {
+    clear();
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
+  };
+  return {
+    signal: controller.signal,
+    idleTimeoutMs,
+    arm,
+    clear,
+    timedOut: () => stalled,
+    dispose,
+  };
+}

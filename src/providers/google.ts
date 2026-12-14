@@ -11,7 +11,7 @@ import { isCancellation, throwIfCancelled } from '../cancellation.js';
 import * as config from '../config.js';
 import { googleAdcSelected, DEFAULT_VERTEX_LOCATION } from '../auth/google.js';
 import type { Message, Tool, LLMResponse, ToolCall } from '../types.js';
-import { normalizeFinishReason, getTextContent, limitOutputTokens, debugLog, type StreamCallback, type AdapterLimits } from './types.js';
+import { normalizeFinishReason, getTextContent, limitOutputTokens, debugLog, createStreamIdleWatchdog, type StreamCallback, type AdapterLimits } from './types.js';
 
 /**
  * Chat with Google Gemini
@@ -269,8 +269,70 @@ const GEMINI_THINKING_BUDGETS: Record<string, number> = {
   low: 2048,
   medium: 8192,
   high: 24576,
+  xhigh: 32768,
   max: 32768,
 };
+
+const GEMINI_THINKING_LEVELS: Record<string, 'LOW' | 'MEDIUM' | 'HIGH'> = {
+  low: 'LOW',
+  medium: 'MEDIUM',
+  high: 'HIGH',
+  xhigh: 'HIGH',
+  max: 'HIGH',
+};
+
+function isGemini3OrNewer(model: string): boolean {
+  return /^gemini-(?:[3-9]|\d{2})/i.test(model);
+}
+
+function buildGeminiThinkingConfig(model: string, limits?: AdapterLimits): Record<string, unknown> | undefined {
+  const thinkingConfig: Record<string, unknown> = {};
+  if (limits?.disableThinking && !limits?.bounded) {
+    if (isGemini3OrNewer(model)) {
+      thinkingConfig.thinkingLevel = /flash/i.test(model) ? 'MINIMAL' : 'LOW';
+    } else {
+      thinkingConfig.thinkingBudget = /pro/i.test(model) ? 128 : 0;
+    }
+  } else if (limits?.reasoningEffort) {
+    if (isGemini3OrNewer(model)) {
+      const level = GEMINI_THINKING_LEVELS[limits.reasoningEffort];
+      if (level) thinkingConfig.thinkingLevel = level;
+    } else {
+      const budget = GEMINI_THINKING_BUDGETS[limits.reasoningEffort];
+      if (budget !== undefined) thinkingConfig.thinkingBudget = budget;
+    }
+  }
+  if (limits?.onThinking) {
+    thinkingConfig.includeThoughts = true;
+  }
+  return Object.keys(thinkingConfig).length > 0 ? thinkingConfig : undefined;
+}
+
+function convertGeminiSchemaProperty(prop: Record<string, unknown>): Record<string, unknown> {
+  const rawType = typeof prop.type === 'string' && prop.type ? prop.type : 'string';
+  const result: Record<string, unknown> = {
+    type: rawType.toUpperCase(),
+  };
+  if (prop.description !== undefined) result.description = prop.description;
+  if (prop.enum !== undefined) result.enum = prop.enum;
+  if (prop.nullable !== undefined) result.nullable = prop.nullable;
+  if (prop.format !== undefined) result.format = prop.format;
+  if (prop.properties && typeof prop.properties === 'object' && !Array.isArray(prop.properties)) {
+    result.properties = Object.fromEntries(
+      Object.entries(prop.properties as Record<string, unknown>).map(([k, v]) => [
+        k,
+        v && typeof v === 'object' && !Array.isArray(v)
+          ? convertGeminiSchemaProperty(v as Record<string, unknown>)
+          : v,
+      ]),
+    );
+    if (Array.isArray(prop.required)) result.required = prop.required;
+  }
+  if (prop.items && typeof prop.items === 'object' && !Array.isArray(prop.items)) {
+    result.items = convertGeminiSchemaProperty(prop.items as Record<string, unknown>);
+  }
+  return result;
+}
 
 /** Production adapter for the maintained Google GenAI SDK. */
 async function chatGoogleGenAI(
@@ -304,24 +366,38 @@ async function chatGoogleGenAI(
       for (const tc of msg.toolCalls) toolCallNameById.set(tc.id, tc.name);
     }
   }
-  // Convert messages to Gemini contents, merging consecutive tool responses into one user turn
+  // Convert messages to Gemini contents, merging consecutive tool responses into one user turn,
+  // preserving multimodal tool-result images (functionResponse.parts on Gemini 3+, sibling inlineData on 2.x),
   // and echoing preserved thoughtSignature metadata on functionCall parts (required by Gemini 2.5+/3+/4+).
+  const gemini3Plus = isGemini3OrNewer(model);
   const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
   for (const m of messages) {
     if (m.role === 'system') continue;
     if (m.role === 'tool') {
       const name = (m.toolCallId && toolCallNameById.get(m.toolCallId)) || 'unknown';
-      const part = { functionResponse: { name, response: { result: getTextContent(m.content) } } };
+      const imageParts = Array.isArray(m.content)
+        ? m.content
+            .filter((block): block is Extract<typeof block, { type: 'image' }> => block.type === 'image')
+            .map(block => ({ inlineData: { mimeType: block.mediaType, data: block.data } }))
+        : [];
+      const frPart: Record<string, unknown> = {
+        functionResponse: {
+          name,
+          response: { result: getTextContent(m.content) },
+          ...(gemini3Plus && imageParts.length > 0 ? { parts: imageParts } : {}),
+        },
+      };
+      const newParts = !gemini3Plus && imageParts.length > 0 ? [frPart, ...imageParts] : [frPart];
       const prev = contents[contents.length - 1];
-      if (prev && prev.role === 'user' && prev.parts.every(p => 'functionResponse' in p)) {
-        prev.parts.push(part);
+      if (prev && prev.role === 'user' && prev.parts.some(p => 'functionResponse' in p)) {
+        prev.parts.push(...newParts);
       } else {
-        contents.push({ role: 'user', parts: [part] });
+        contents.push({ role: 'user', parts: newParts });
       }
       continue;
     }
     const parts: Array<Record<string, unknown>> = typeof m.content === 'string'
-      ? [{ text: m.content }]
+      ? (m.content ? [{ text: m.content }] : [])
       : m.content.map(part => part.type === 'text'
         ? { text: part.text }
         : { inlineData: { mimeType: part.mediaType, data: part.data } });
@@ -331,25 +407,37 @@ async function chatGoogleGenAI(
         functionCall: { name: tc.name, args: tc.arguments },
         ...(savedSigs?.[tc.id] ? { thoughtSignature: savedSigs[tc.id] } : {}),
       }));
-      contents.push({ role: 'model', parts: [...parts, ...callParts] });
+      const modelParts = [...parts, ...callParts];
+      contents.push({ role: 'model', parts: modelParts.length > 0 ? modelParts : [{ text: '' }] });
     } else {
-      contents.push({ role: 'user', parts });
+      contents.push({ role: 'user', parts: parts.length > 0 ? parts : [{ text: '' }] });
     }
   }
   const declarations = tools.length > 0 ? [{ functionDeclarations: tools.map(t => ({
     name: t.name,
     description: t.description,
-    parameters: { type: 'OBJECT', properties: Object.fromEntries(Object.entries(t.parameters.properties).map(([k, p]) => [k, { ...p, type: (p.type || 'string').toUpperCase() }])), required: t.parameters.required || [] },
+    parameters: {
+      type: 'OBJECT',
+      properties: Object.fromEntries(
+        Object.entries(t.parameters.properties).map(([k, p]) => [
+          k,
+          convertGeminiSchemaProperty(p as unknown as Record<string, unknown>),
+        ]),
+      ),
+      required: t.parameters.required || [],
+    },
   })) }] : undefined;
-  const thinkingBudget = limits?.reasoningEffort ? GEMINI_THINKING_BUDGETS[limits.reasoningEffort] : undefined;
+  const thinkingConfig = buildGeminiThinkingConfig(model, limits);
+  const watchdog = onToken ? createStreamIdleWatchdog(signal) : undefined;
+  const effectiveSignal = watchdog ? watchdog.signal : signal;
   const request = {
     model,
     contents,
     config: {
       systemInstruction: systemInstruction || undefined,
       tools: declarations,
-      ...(thinkingBudget !== undefined ? { thinkingConfig: { thinkingBudget } } : {}),
-      ...(signal ? { abortSignal: signal } : {}),
+      ...(thinkingConfig ? { thinkingConfig } : {}),
+      ...(effectiveSignal ? { abortSignal: effectiveSignal } : {}),
       ...(limits?.maxOutputTokens !== undefined ? { maxOutputTokens: limitOutputTokens(limits.maxOutputTokens, limits.maxOutputTokens) } : {}),
     },
   } as any;
@@ -400,7 +488,9 @@ async function chatGoogleGenAI(
       }
     }
     if (chunk.usageMetadata) {
-      usageSeen = typeof chunk.usageMetadata.promptTokenCount === 'number' && typeof chunk.usageMetadata.candidatesTokenCount === 'number' && (!thoughtTokens || typeof chunk.usageMetadata.thoughtsTokenCount === 'number');
+      usageSeen = typeof chunk.usageMetadata.promptTokenCount === 'number' &&
+        (typeof chunk.usageMetadata.candidatesTokenCount === 'number' || typeof chunk.usageMetadata.thoughtsTokenCount === 'number') &&
+        (!thoughtTokens || typeof chunk.usageMetadata.thoughtsTokenCount === 'number');
       if(typeof chunk.usageMetadata.promptTokenCount==='number')inputTokens=chunk.usageMetadata.promptTokenCount;
       if(typeof chunk.usageMetadata.candidatesTokenCount==='number')candidateTokens=chunk.usageMetadata.candidatesTokenCount;
       if(typeof chunk.usageMetadata.thoughtsTokenCount==='number')thoughtTokens=chunk.usageMetadata.thoughtsTokenCount;
@@ -412,8 +502,10 @@ async function chatGoogleGenAI(
   };
   try {
     if (onToken) {
+      watchdog?.arm();
       const stream = await ai.models.generateContentStream(request);
       for await (const chunk of stream) {
+        watchdog?.arm();
         if(limits?.retainCompletedResponse)assertGoogleChunk(chunk,knownReasons,{inputTokens,candidateTokens,thoughtTokens});
         if (!(limits?.retainCompletedResponse && (completed || terminal(chunk)))) throwIfCancelled(signal);
         consume(chunk);
@@ -432,8 +524,13 @@ async function chatGoogleGenAI(
     if (limits?.retainCompletedResponse && completed) interruptCompletedResponse(normalized(), error);
     if (limits?.retainCompletedResponse) throwUnverifiedStreamFailure(error);
     throwIfCancelled(signal);
+    if (watchdog?.timedOut()) {
+      throw new Error(`Google stream stalled with no events for ${Math.round(watchdog.idleTimeoutMs / 1000)}s`);
+    }
     if (isCancellation(error)) throw error;
     throw error;
+  } finally {
+    watchdog?.dispose();
   }
   framing?.assertBoundary();
   return normalized();

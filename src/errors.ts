@@ -146,6 +146,7 @@ export function classifyError(error: unknown): ClassifiedError {
     lowerMessage.includes('too many requests') ||
     numericStatus === 429 ||
     /\b429\b/.test(message) ||
+    lowerMessage.includes('resource_exhausted') ||
     lowerMessage.includes('quota exceeded')  // Generic rate limit (not billing)
   ) {
     // Prefer HTTP retry-after headers attached by provider SDKs (e.g. Anthropic APIError),
@@ -163,12 +164,14 @@ export function classifyError(error: unknown): ClassifiedError {
     };
   }
 
-  // Provider overloaded (Anthropic HTTP 529 / overloaded_error)
+  // Provider overloaded (Anthropic HTTP 529 / overloaded_error, Google high-demand)
   if (
     numericStatus === 529 ||
     /\b529\b/.test(message) ||
     lowerMessage.includes('overloaded_error') ||
     lowerMessage.includes('api is overloaded') ||
+    lowerMessage.includes('model is overloaded') ||
+    lowerMessage.includes('high demand') ||
     lowerMessage.includes('temporarily overloaded')
   ) {
     const headerRetryMs = extractRetryAfterHeaderMs(error);

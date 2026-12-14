@@ -135,9 +135,9 @@ export function assertAnthropicTerminalResponse(v: unknown): void {
 export function assertGoogleChunk(v: unknown, reasons: ReadonlySet<string>, previous?: {inputTokens:number;candidateTokens:number;thoughtTokens:number}, requireTerminal=false): void {
   if(!object(v) || v.candidates!==undefined && (!Array.isArray(v.candidates) || !v.candidates.every(candidate=>object(candidate) && (candidate.index===undefined || candidate.index===0) &&
       (candidate.finishReason==null || typeof candidate.finishReason==='string' && reasons.has(candidate.finishReason)) &&
-      (candidate.content===undefined || object(candidate.content) && (candidate.content.role===undefined || candidate.content.role==='model') && Array.isArray(candidate.content.parts) && candidate.content.parts.every(part=>object(part) &&
+      (candidate.content===undefined || object(candidate.content) && (candidate.content.role===undefined || candidate.content.role==='model') && (candidate.content.parts===undefined || Array.isArray(candidate.content.parts) && candidate.content.parts.every(part=>object(part) &&
         (part.text===undefined || typeof part.text==='string') &&
-        (part.functionCall===undefined || object(part.functionCall) && typeof part.functionCall.name==='string' && !!part.functionCall.name && (part.functionCall.args===undefined || object(part.functionCall.args))))))))
+        (part.functionCall===undefined || object(part.functionCall) && typeof part.functionCall.name==='string' && !!part.functionCall.name && (part.functionCall.args===undefined || object(part.functionCall.args)))))))))
     throw new StreamProtocolError('Invalid Google completion fields; its reservation remains charged.');
   if(requireTerminal && (!Array.isArray(v.candidates) || !v.candidates.some(candidate=>object(candidate) && typeof candidate.finishReason==='string' && candidate.finishReason!=='FINISH_REASON_UNSPECIFIED')))
     throw new StreamProtocolError('Missing Google completion reason; its reservation remains charged.');
