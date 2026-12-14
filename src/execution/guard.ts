@@ -75,7 +75,7 @@ export class ExecutionGuard {
     this.assertAuthority?.();this.workspace?.assertIdentity();
     if(this.requiresHostedTools)return 'Task workspace requires its original accounted tool host.';
     if(call.name==='artifact'&&!this.artifactHost)return 'Artifact tools require a native host binding.';
-    if(this.workspace&&call.name==='shell')return 'Isolated workers cannot issue model-selected shell commands; use the declared coordinator verifier.';
+    if(this.workspace&&(call.name==='shell'||call.name==='shell_session'))return 'Isolated workers cannot issue model-selected shell commands; use the declared coordinator verifier.';
     const denial=executionToolDenial(this.scopeManifest,this.agentId,call,cwd);if(denial||!this.workspace)return denial;
     if(['read_file','write_file','edit_file','list_files'].includes(call.name))try{this.filePath(resolve(cwd,String(call.arguments.path??'.')));}catch{return 'Isolated file path is outside its workspace or aliases Git metadata.';}
     return undefined;
