@@ -11,7 +11,7 @@ import { isCancellation, throwIfCancelled } from '../cancellation.js';
 import * as config from '../config.js';
 import { googleAdcSelected, DEFAULT_VERTEX_LOCATION } from '../auth/google.js';
 import type { Message, Tool, LLMResponse, ToolCall } from '../types.js';
-import { normalizeFinishReason, getTextContent, limitOutputTokens, debugLog, createStreamIdleWatchdog, type StreamCallback, type AdapterLimits } from './types.js';
+import { normalizeFinishReason, getTextContent, limitOutputTokens, debugLog, iterateWithIdleTimeout, type StreamCallback, type AdapterLimits } from './types.js';
 
 /**
  * Chat with Google Gemini
@@ -427,8 +427,6 @@ async function chatGoogleGenAI(
     },
   })) }] : undefined;
   const thinkingConfig = buildGeminiThinkingConfig(model, limits);
-  const watchdog = onToken ? createStreamIdleWatchdog(signal) : undefined;
-  const effectiveSignal = watchdog ? watchdog.signal : signal;
   const request = {
     model,
     contents,
@@ -436,7 +434,7 @@ async function chatGoogleGenAI(
       systemInstruction: systemInstruction || undefined,
       tools: declarations,
       ...(thinkingConfig ? { thinkingConfig } : {}),
-      ...(effectiveSignal ? { abortSignal: effectiveSignal } : {}),
+      ...(signal ? { abortSignal: signal } : {}),
       ...(limits?.maxOutputTokens !== undefined ? { maxOutputTokens: limitOutputTokens(limits.maxOutputTokens, limits.maxOutputTokens) } : {}),
     },
   } as any;
@@ -501,10 +499,8 @@ async function chatGoogleGenAI(
   };
   try {
     if (onToken) {
-      watchdog?.arm();
       const stream = await ai.models.generateContentStream(request);
-      for await (const chunk of stream) {
-        watchdog?.arm();
+      for await (const chunk of iterateWithIdleTimeout(stream, 'Google')) {
         if(limits?.retainCompletedResponse)assertGoogleChunk(chunk,knownReasons,{inputTokens,candidateTokens,thoughtTokens});
         if (!(limits?.retainCompletedResponse && (completed || terminal(chunk)))) throwIfCancelled(signal);
         consume(chunk);
@@ -523,13 +519,8 @@ async function chatGoogleGenAI(
     if (limits?.retainCompletedResponse && completed) interruptCompletedResponse(normalized(), error);
     if (limits?.retainCompletedResponse) throwUnverifiedStreamFailure(error);
     throwIfCancelled(signal);
-    if (watchdog?.timedOut()) {
-      throw new Error(`Google stream stalled with no events for ${Math.round(watchdog.idleTimeoutMs / 1000)}s`);
-    }
     if (isCancellation(error)) throw error;
     throw error;
-  } finally {
-    watchdog?.dispose();
   }
   framing?.assertBoundary();
   return normalized();

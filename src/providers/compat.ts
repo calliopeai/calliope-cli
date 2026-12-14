@@ -14,7 +14,7 @@ import * as config from '../config.js';
 import { interruptCompletedResponse, throwUnverifiedStreamFailure } from './response-retention.js';
 import { StreamProtocolError } from '../errors.js';
 import type { Message, Tool, LLMResponse, LLMProvider, ToolCall } from '../types.js';
-import { normalizeFinishReason, calculateMaxTokens, debugLog, createStreamIdleWatchdog, type StreamCallback, type AdapterLimits } from './types.js';
+import { normalizeFinishReason, calculateMaxTokens, debugLog, iterateWithIdleTimeout, type StreamCallback, type AdapterLimits } from './types.js';
 import { toOpenAIMessages, toOpenAITools, parseOpenAIToolCalls } from './openai.js';
 import { getOllamaFallbackModel } from '../model-detection.js';
 import { openRouterBounds } from './openrouter-bounds.js';
@@ -343,7 +343,6 @@ export async function chatOpenAICompatible(
     let usage: LLMResponse['usage'];
 
     let completed = false;
-    const watchdog = createStreamIdleWatchdog(signal);
     const normalized = (): LLMResponse => {
       // Convert tool call deltas to tool calls
       let truncatedToolCalls = false;
@@ -403,11 +402,9 @@ export async function chatOpenAICompatible(
         ...openRouterReasoning,
       };
       if (activeShim) streamParams = activeShim.transformRequest(streamParams) as ChatCompletionCreateParamsStreaming;
-      watchdog.arm();
-      const stream = await client.chat.completions.create(streamParams, { signal: watchdog.signal });
+      const stream = await client.chat.completions.create(streamParams, signal ? { signal } : undefined);
 
-      for await (const chunk of stream) {
-        watchdog.arm();
+      for await (const chunk of iterateWithIdleTimeout(stream, provider)) {
         if (limits?.retainCompletedResponse) assertChatStreamChunk(chunk, usage);
         if(limits?.retainCompletedResponse && completed && chunk.choices?.length) throw new StreamProtocolError('Chat data followed terminal proof; its reservation remains charged.');
         if (chunk.usage) usage = extractCompatUsage(chunk.usage as { prompt_tokens: number; completion_tokens: number; prompt_tokens_details?: { cached_tokens?: number } });
@@ -457,16 +454,11 @@ export async function chatOpenAICompatible(
       if (limits?.retainCompletedResponse && completed) interruptCompletedResponse(normalized(), streamError);
       if (limits?.retainCompletedResponse) throwUnverifiedStreamFailure(streamError);
       throwIfCancelled(signal);
-      if (watchdog.timedOut()) {
-        throw new Error(`${provider} stream stalled with no events for ${Math.round(watchdog.idleTimeoutMs / 1000)}s`);
-      }
       if (isCancellation(streamError)) throw streamError;
       // Keep diagnostics out of assistant tokens; shared retry handling owns errors.
       const errMsg = streamError instanceof Error ? streamError.message : String(streamError);
       debugLog(`${provider} streaming failed:`, errMsg);
       throw streamError;
-    } finally {
-      watchdog.dispose();
     }
   }
 

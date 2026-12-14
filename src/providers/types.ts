@@ -260,59 +260,40 @@ export function normalizeFinishReason(reason: string | null | undefined, hasTool
   return hasTools || value === 'tool_use' || value === 'tool_calls' ? 'tool_use' : 'stop';
 }
 
-export interface StreamIdleWatchdog {
-  readonly signal: AbortSignal;
-  readonly idleTimeoutMs: number;
-  arm(): void;
-  clear(): void;
-  timedOut(): boolean;
-  dispose(): void;
+export function getStreamIdleTimeoutMs(): number {
+  const env = process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS?.trim().toLowerCase();
+  if (env === '0' || env === 'off' || env === 'none') return 0;
+  const raw = Number(env);
+  return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
 }
 
 /**
- * Guard SSE streams against silent network stalls using CALLIOPE_STREAM_IDLE_TIMEOUT_MS
- * (default 180s; set to 0/off/none to disable). Links to the caller's AbortSignal so
- * explicit cancellation stays distinct from an idle timeout.
+ * Iterate an async stream with a per-chunk idle timeout while preserving the
+ * caller's exact AbortSignal identity on the underlying transport request.
  */
-export function createStreamIdleWatchdog(parentSignal?: AbortSignal): StreamIdleWatchdog {
-  const env = process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS?.trim().toLowerCase();
-  const idleTimeoutMs = (() => {
-    if (env === '0' || env === 'off' || env === 'none') return 0;
-    const raw = Number(env);
-    return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
-  })();
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let stalled = false;
-  const onParentAbort = () => {
-    if (timer) { clearTimeout(timer); timer = undefined; }
-    controller.abort(parentSignal?.reason);
-  };
-  if (parentSignal) {
-    if (parentSignal.aborted) onParentAbort();
-    else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+export async function* iterateWithIdleTimeout<T>(
+  iterable: AsyncIterable<T> & { controller?: { abort?: () => void } },
+  providerLabel: string,
+  idleTimeoutMs = getStreamIdleTimeoutMs(),
+): AsyncGenerator<T> {
+  if (idleTimeoutMs <= 0) {
+    yield* iterable;
+    return;
   }
-  const clear = () => {
-    if (timer) { clearTimeout(timer); timer = undefined; }
-  };
-  const arm = () => {
-    clear();
-    if (idleTimeoutMs <= 0 || controller.signal.aborted) return;
-    timer = setTimeout(() => {
-      stalled = true;
-      controller.abort(new Error(`Provider stream stalled with no events for ${Math.round(idleTimeoutMs / 1000)}s`));
-    }, idleTimeoutMs);
-  };
-  const dispose = () => {
-    clear();
-    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
-  };
-  return {
-    signal: controller.signal,
-    idleTimeoutMs,
-    arm,
-    clear,
-    timedOut: () => stalled,
-    dispose,
-  };
+  const iterator = iterable[Symbol.asyncIterator]();
+  while (true) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const nextResult = await new Promise<IteratorResult<T>>((resolve, reject) => {
+      timer = setTimeout(() => {
+        try { iterable.controller?.abort?.(); } catch { /* ignore */ }
+        void iterator.return?.().catch(() => {});
+        reject(new Error(`${providerLabel} stream stalled with no events for ${Math.round(idleTimeoutMs / 1000)}s`));
+      }, idleTimeoutMs);
+      iterator.next().then(resolve, reject);
+    }).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+    if (nextResult.done) return;
+    yield nextResult.value;
+  }
 }
