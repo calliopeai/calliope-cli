@@ -22,6 +22,7 @@ import config from './config.js';
 import { generateDiff as generateFileDiff } from './diff.js';
 import { fleetActive, fleetMirrorToolCall } from './fleet.js';
 import { computeAnchorHash, anchorHashFooter } from './local-model.js';
+import { executeShellSession, type ShellSessionArgs } from './tools/shell-session.js';
 
 /**
  * Available tools for the agent
@@ -43,6 +44,45 @@ export const TOOLS: Tool[] = [
         },
       },
       required: ['command'],
+    },
+  },
+  {
+    name: 'shell_session',
+    description: 'Manage persistent stateful shell or background process sessions (interactive REPLs, gdb, background servers, or non-blocking long builds). Actions: start, write, read, kill, list.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['start', 'write', 'read', 'kill', 'list'],
+          description: 'Session action to perform.',
+        },
+        session_id: {
+          type: 'string',
+          description: 'Session ID returned by action="start" (required for write, read, kill).',
+        },
+        command: {
+          type: 'string',
+          description: 'Optional command to launch for action="start" (defaults to an interactive shell).',
+        },
+        input: {
+          type: 'string',
+          description: 'Text to send to stdin for action="write".',
+        },
+        append_newline: {
+          type: 'boolean',
+          description: 'Append newline on action="write" (default true).',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional working directory for action="start" (within workspace scope).',
+        },
+        wait_ms: {
+          type: 'number',
+          description: 'Milliseconds to wait for output to settle (default 500, max 30000).',
+        },
+      },
+      required: ['action'],
     },
   },
   {
@@ -566,6 +606,18 @@ export async function executeTool(
           ? Math.min(Math.max(Math.round(args.timeout_ms), 1000), 600_000)
           : timeout;
         result = await executeShell(args.command, cwd, requestedTimeout, onOutput, signal);
+        break;
+      }
+
+      case 'shell_session': {
+        const sessionCwd = typeof args.cwd === 'string' && args.cwd.trim()
+          ? validatePath(args.cwd, cwd)
+          : cwd;
+        const sessionRes = await executeShellSession(args as unknown as ShellSessionArgs, sessionCwd, signal);
+        if (sessionRes.isError) {
+          return { toolCallId: id, result: sessionRes.result, isError: true };
+        }
+        result = sessionRes.result;
         break;
       }
 

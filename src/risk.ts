@@ -391,6 +391,19 @@ export function assessToolRisk(toolCall: ToolCall): RiskAssessment {
   if (name === 'shell' && typeof args.command === 'string') {
     return assessShellRisk(args.command);
   }
+  if (name === 'shell_session') {
+    const action = typeof args.action === 'string' ? args.action.trim().toLowerCase() : '';
+    if (action === 'read' || action === 'list') {
+      return { level: 'low', reason: `Read-only shell session operation: ${action}`, requiresConfirmation: false };
+    }
+    if (action === 'start' && typeof args.command === 'string' && args.command.trim()) {
+      return assessShellRisk(args.command);
+    }
+    if (action === 'write' && typeof args.input === 'string' && args.input.trim()) {
+      return assessShellRisk(args.input);
+    }
+    return { level: 'medium', reason: `Persistent shell session operation: ${action || 'unknown'}`, requiresConfirmation: true };
+  }
   
   // Special handling for git tool - inspect operation and args
   if (name === 'git') {
@@ -537,6 +550,8 @@ function getRiskReason(toolName: string, level: RiskLevel): string {
       return 'File edit operation';
     case 'shell':
       return 'Shell command execution';
+    case 'shell_session':
+      return 'Persistent shell session execution';
     default:
       return `Tool operation: ${toolName}`;
   }

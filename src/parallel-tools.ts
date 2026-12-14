@@ -57,6 +57,7 @@ const TOOL_DEPENDENCIES: Record<string, ToolDependency> = {
   glob: { name: 'glob', dependsOn: [], outputs: ['file_list'] },
   grep: { name: 'grep', dependsOn: [], outputs: ['search_results'] },
   shell: { name: 'shell', dependsOn: ['file_modified'], outputs: ['shell_output', 'file_modified'] },
+  shell_session: { name: 'shell_session', dependsOn: ['file_modified'], outputs: ['shell_output', 'file_modified'] },
   think: { name: 'think', dependsOn: [], outputs: ['thought'] },
   execute_code: { name: 'execute_code', dependsOn: ['file_modified'], outputs: ['code_output'] },
   web_search: { name: 'web_search', dependsOn: [], outputs: ['search_results'] },
