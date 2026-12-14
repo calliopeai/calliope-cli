@@ -103,11 +103,12 @@ export interface LLMResponse {
   providerMetadata?: Record<string, unknown>;
 }
 
-// Default model per provider. This is the OFFLINE EMERGENCY FALLBACK only —
-// model selection is normally driven by live discovery (see model-detection.ts).
-// Keep these current so the no-key / offline path doesn't point at a retired model.
+// Default model per provider. Model selection is driven by live discovery
+// (see model-detection.ts and routing/select.ts). Anthropic and Bedrock use
+// Claude tier names ('sonnet') resolved dynamically to the newest discovered
+// model instead of pinning dated or versioned IDs.
 export const DEFAULT_MODELS: Record<LLMProvider, string> = {
-  anthropic: 'claude-sonnet-4-6',
+  anthropic: 'sonnet',
   google: 'gemini-2.0-flash',
   openai: 'gpt-4o',
   together: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
@@ -121,9 +122,9 @@ export const DEFAULT_MODELS: Record<LLMProvider, string> = {
   deepseek: 'deepseek-chat', // DeepSeek emergency fallback; discover live when possible
   xai: 'grok-4.1-fast', // xAI emergency fallback; discover live when possible
   cerebras: 'llama-3.3-70b', // Cerebras emergency fallback; discover live when possible
-  bedrock: 'us.anthropic.claude-sonnet-4-20250514-v1:0',  // AWS Bedrock (native Converse API)
+  bedrock: 'sonnet',  // AWS Bedrock: resolved dynamically to newest Sonnet inference profile
   'openai-compat': 'gpt-3.5-turbo',  // Generic OpenAI-compatible server
-  auto: 'claude-sonnet-4-6',
+  auto: 'sonnet',
 };
 
 // Mode display configuration

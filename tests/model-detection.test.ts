@@ -202,13 +202,17 @@ describe('getModelContextLimit', () => {
   });
 
   it('should prefer cached model info over defaults', () => {
-    // Manually populate cache by running getAvailableModels first
-    // We'll test this via the Anthropic fallback path
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
-    mockFetch.mockRejectedValueOnce(new Error('network error'));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: [
+          { id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5', max_input_tokens: 1000000 },
+        ],
+      }),
+    });
 
     return getAvailableModels('anthropic').then(() => {
-      // Cache should now contain the fallback Anthropic models with their context windows
       const info = getModelInfo('anthropic', 'claude-sonnet-5');
       expect(info).toBeDefined();
       expect(info?.contextLength).toBe(1000000);
@@ -268,7 +272,12 @@ describe('getModelInfo', () => {
 
   it('should find model by exact ID match', async () => {
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
-    mockFetch.mockRejectedValueOnce(new Error('network'));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: [{ id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5' }],
+      }),
+    });
     await getAvailableModels('anthropic');
 
     const info = getModelInfo('anthropic', 'claude-sonnet-5');
@@ -276,23 +285,28 @@ describe('getModelInfo', () => {
     expect(info?.id).toBe('claude-sonnet-5');
   });
 
-  it('should find model by unambiguous prefix (dated id of a cached family)', async () => {
+  it('should find model by unambiguous prefix on emergency cache', async () => {
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
     mockFetch.mockRejectedValueOnce(new Error('network'));
-    await getAvailableModels('anthropic');
+    await getAvailableModels('google');
 
-    // Dated id "claude-haiku-4-5-20251001" uniquely prefix-matches cached "claude-haiku-4-5"
-    const info = getModelInfo('anthropic', 'claude-haiku-4-5-20251001');
+    // Dated id "gemini-2.0-flash-001" uniquely prefix-matches cached "gemini-2.0-flash"
+    const info = getModelInfo('google', 'gemini-2.0-flash-001');
     expect(info).toBeDefined();
-    expect(info?.id).toBe('claude-haiku-4-5');
+    expect(info?.id).toBe('gemini-2.0-flash');
   });
 
   it('should return undefined for non-matching provider', async () => {
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
-    mockFetch.mockRejectedValueOnce(new Error('network'));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: [{ id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5' }],
+      }),
+    });
     await getAvailableModels('anthropic');
 
-    expect(getModelInfo('openai', 'claude-sonnet-4-20250514')).toBeUndefined();
+    expect(getModelInfo('openai', 'claude-sonnet-5')).toBeUndefined();
   });
 });
 
@@ -303,7 +317,12 @@ describe('getModelInfo', () => {
 describe('clearModelCache', () => {
   it('should clear cache for a specific provider', async () => {
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
-    mockFetch.mockRejectedValueOnce(new Error('network'));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: [{ id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5' }],
+      }),
+    });
     await getAvailableModels('anthropic');
 
     expect(getModelInfo('anthropic', 'claude-sonnet-5')).toBeDefined();
@@ -314,7 +333,12 @@ describe('clearModelCache', () => {
 
   it('should clear all caches when no provider specified', async () => {
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
-    mockFetch.mockRejectedValueOnce(new Error('network'));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        data: [{ id: 'claude-sonnet-5', display_name: 'Claude Sonnet 5' }],
+      }),
+    });
     await getAvailableModels('anthropic');
 
     clearModelCache();
@@ -352,7 +376,7 @@ describe('getAvailableModels - anthropic', () => {
     expect(models[0].contextLength).toBeUndefined(); // The response supplied no limit.
   });
 
-  it('should use fallback models when API returns non-ok status', async () => {
+  it('should return empty list without hardcoded fallback models when API returns non-ok status', async () => {
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
     mockFetch.mockResolvedValueOnce({
       ok: false,
@@ -360,16 +384,15 @@ describe('getAvailableModels - anthropic', () => {
     });
 
     const models = await getAvailableModels('anthropic');
-    expect(models.length).toBeGreaterThan(0);
-    expect(models.some(m => m.id.includes('sonnet'))).toBe(true);
+    expect(models).toEqual([]);
   });
 
-  it('should use fallback models when fetch throws', async () => {
+  it('should return empty list without hardcoded fallback models when fetch throws', async () => {
     vi.mocked(config.getApiKey).mockReturnValue('test-key');
     mockFetch.mockRejectedValueOnce(new Error('network error'));
 
     const models = await getAvailableModels('anthropic');
-    expect(models.length).toBeGreaterThan(0);
+    expect(models).toEqual([]);
   });
 
   it('should use cache on second call', async () => {
