@@ -531,14 +531,16 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
 
   if (useHeadless) {
     // Use headless renderer (no-TTY, JSON/text output)
-    const { runHeadless, parseHeadlessCaps, parseHeadlessEffort, parseHeadlessResume } = await import('./headless.js');
+    const { runHeadless, parseHeadlessCaps, parseHeadlessEffort, parseHeadlessResume, parseHeadlessCouncil } = await import('./headless.js');
     let caps: ReturnType<typeof parseHeadlessCaps>;
     let reasoningEffort: ReturnType<typeof parseHeadlessEffort>;
     let resumeSessionId: ReturnType<typeof parseHeadlessResume>;
+    let council: ReturnType<typeof parseHeadlessCouncil>;
     try {
       caps = parseHeadlessCaps(parsed.args);
       reasoningEffort = parseHeadlessEffort(parsed.args);
       resumeSessionId = parseHeadlessResume(parsed.args);
+      council = parseHeadlessCouncil(parsed.args);
     }
     catch (error) {
       const message = (error as Error).message;
@@ -549,7 +551,7 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
     // Extract prompt from remaining args (non-flag args, skip flag values)
     const prompt = [...parsed.args.filter((a, i) => {
       if (a.startsWith('-')) return false;
-      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', '--resume', '--otel-endpoint', '--metrics-port', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
+      if (i > 0 && ['--max-retries', '--max-cost', '--max-time', '--reasoning-effort', '--resume', '--escalate-model', '--verify-model', '--otel-endpoint', '--metrics-port', ...LEDGER_FLAGS].includes(parsed.args[i - 1]!)) return false;
       return true;
     }), ...parsed.literal].join(' ');
     const { parseDelegatedExecutionOptions } = await import('./execution/delegated.js');
@@ -568,6 +570,7 @@ async function startCLI(options: { skipPermissions?: boolean; confirmCritical?: 
       ...caps,
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(resumeSessionId !== undefined ? { resumeSessionId } : {}),
+      ...council,
       ...(ledger ? { ledger } : {}),
     });
     return completeCommand(exitCode);

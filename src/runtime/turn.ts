@@ -138,6 +138,10 @@ export interface TurnOptions {
   autoVerifyOnMutate?: boolean;
   /** Step up reasoning effort for one recovery turn when LOOP GUARD fires and no explicit effort is pinned. */
   adaptiveEffort?: boolean;
+  /** Opt-in secondary provider/model for stuck-turn (LOOP GUARD) or refusal escalation (#618). Off by default. */
+  escalateModel?: { provider: LLMProvider; model: string };
+  /** Opt-in independent secondary provider/model for a single read-only pre-completion review (#618). Off by default. */
+  verifyModel?: { provider: LLMProvider; model: string };
   /** Runs after the writer and control observation, before any later effect. */
   onRuntimeStateCommitted?: (state: Readonly<TurnRuntimeState>, progress: Readonly<TurnProgress>, signal?: AbortSignal) => Promise<void>;
   /** Persist consumed iteration/check allowance before effects through the checkpoint writer. */
@@ -339,8 +343,13 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   let consecutiveToolFailures = 0;
   let pendingLoopGuardNotice: string | undefined;
   let escalateEffortOnce = false;
+  let escalateModelOnce = false;
+  let modelEscalationsUsed = 0;
+  const MAX_MODEL_ESCALATIONS = 3;
   let autoVerifyUsed = false;
+  let councilVerifyUsed = false;
   const mutatedPathsSinceCheck = new Set<string>();
+  const allMutatedPaths = new Set<string>();
   const MUTATING_FILE_TOOLS = new Set(['write_file', 'edit_file']);
   const VERIFIABLE_FILE_PATTERN = /(?:^|\/)(?:Makefile|GNUmakefile|CMakeLists\.txt|Dockerfile|Justfile|Rakefile|Gemfile|Procfile)$|\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyw|r|R|c|cc|cpp|cxx|h|hh|hpp|go|rs|java|kt|scala|rb|php|pl|sh|bash|zsh|fish|sql|html|htm|css|scss|cob|cbl|f90|f95|ml|mli|v|sv|vhd|zig|nim|lua|el|clj|ex|exs|erl|hs|json|yaml|yml|toml|ini|cfg|conf|xml|gradle|mk|cmake|service|socket)$/i;
   const TRIVIAL_READONLY_SHELL_PATTERN = /^\s*(?:ls|ll|pwd|cat|head|tail|wc|stat|file|which|type|id|whoami|uname|date|echo|printf|true|find|grep|rg|ag|sed\s+-n|awk|git\s+(?:status|diff|log|show|branch))\b/;
@@ -354,6 +363,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     const failed = Boolean(result.isError) || (call.name === 'shell' && /^Exit code [1-9]\d*/.test(result.result));
     if (MUTATING_FILE_TOOLS.has(call.name) && !failed) {
       const targetPath = typeof call.arguments.path === 'string' ? call.arguments.path : '';
+      if (targetPath) allMutatedPaths.add(targetPath);
       if (targetPath && VERIFIABLE_FILE_PATTERN.test(targetPath)) {
         mutatedPathsSinceCheck.add(targetPath);
       }
@@ -385,6 +395,9 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         : `[LOOP GUARD: ${consecutiveToolFailures} consecutive tool/command failures. Step back, read the exact error output carefully, and switch to a different strategy instead of retrying the same pattern.]`;
       if (options.adaptiveEffort && options.reasoningEffort === undefined) {
         escalateEffortOnce = true;
+      }
+      if (options.escalateModel && modelEscalationsUsed < MAX_MODEL_ESCALATIONS) {
+        escalateModelOnce = true;
       }
       if (consecutiveToolFailures >= 3) consecutiveToolFailures = 0;
     }
@@ -499,10 +512,10 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     await hostCallback('onWarning', () => options.onWarning?.(notice));
   };
   const access = <T>(action: () => T): T => paidFallback ? withAPIKeyAccess(action) : action();
-  const resolveRoute = async (input: RuntimeRequest, initial = false, extra: ChatOptions = {}, stream = true): Promise<RuntimeRequest> => {
+  const resolveRoute = async (input: RuntimeRequest, initial = false, extra: ChatOptions = {}, stream = true, allowTargetSwitch = false): Promise<RuntimeRequest> => {
     throwIfCancelled(signal);
     const decision = await access(() => selectRoute({ provider: paidFallback ? 'openai' : initial ? options.provider : input.provider, model: paidFallback ? paidFallback.policy.model : initial ? options.model : input.model,
-      ...(initial || paidFallback ? {} : { origin }), messages: input.messages, preferences: options.routing, smart:options.smart, signal, project:options.cwd,
+      ...(initial || paidFallback || allowTargetSwitch ? {} : { origin }), messages: input.messages, preferences: options.routing, smart:options.smart, signal, project:options.cwd,
       requirements: { reasoningEffort: options.reasoningEffort, tools: input.tools.length > 0, streaming: stream && !!options.onToken,
         vision: input.messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image')),
         json: extra.format !== undefined,
@@ -568,7 +581,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   };
   const providerOperation = (purpose: ProviderRequestPurpose, parentOperationId: string | null = null): ProviderOperation =>
     Object.freeze({ id: randomUUID(), purpose, parentOperationId });
-  const requestCore = async (input: RuntimeRequest, extra: ChatOptions, stream: boolean, operation: ProviderOperation): Promise<LLMResponse> => {
+  const requestCore = async (input: RuntimeRequest, extra: ChatOptions, stream: boolean, operation: ProviderOperation, allowTargetSwitch = false): Promise<LLMResponse> => {
     toolRuntime?.assertAvailable();
     if (terminalFailure?.kind === 'provider_checkpoint') throw terminalFailure.error;
     if (runtimeState) { effect({ kind: 'provider', id: operation.id }); await checkpoint('active'); }
@@ -577,7 +590,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     checkBudget();
     if(guard)input={...input,tools:toolRuntime?.accounted?guard.hostedTools(input.tools):guard.tools(input.tools)};
     const alreadyPaid = !!paidFallback;
-    input = await resolveRoute(input, false, extra, stream);
+    input = await resolveRoute(input, false, extra, stream, allowTargetSwitch);
     if (paidFallback && !alreadyPaid) return withAPIKeyAccess(() => requestCore(input, extra, stream, operation));
     throwIfCancelled(signal);
     if(guard)input={...input,tools:toolRuntime?.accounted?guard.hostedTools(input.tools):guard.tools(input.tools)};
@@ -696,10 +709,10 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     for (const warning of response.warnings ?? []) if (!seenWarnings.has(warning)) { seenWarnings.add(warning); await hostCallback('onWarning', () => options.onWarning?.(warning)); }
     return response;
   };
-  const request = async (input: RuntimeRequest, extra: ChatOptions = {}, stream = true, operation = providerOperation('primary')): Promise<LLMResponse> => {
+  const request = async (input: RuntimeRequest, extra: ChatOptions = {}, stream = true, operation = providerOperation('primary'), allowTargetSwitch = false): Promise<LLMResponse> => {
     const paidInput = () => paidFallback ? { ...input, provider: 'openai' as const, model: paidFallback.policy.model,
       messages: publicFallbackHistory(input.messages, paidFallback.clientId, paidFallback.policy.model), route: undefined } : input;
-    try { return await access(() => requestCore(paidInput(), extra, stream, operation)); }
+    try { return await access(() => requestCore(paidInput(), extra, stream, operation, allowTargetSwitch)); }
     catch (error) {
       throwIfCancelled(signal);
       if (paidFallback && error instanceof Error && (('status' in error && error.status === 429) || ('code' in error && ['insufficient_quota','rate_limit_exceeded'].includes(String(error.code)))))
@@ -939,10 +952,18 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         throwIfCancelled(signal);
         const primaryOperation = providerOperation('primary');
         const primaryExtra: ChatOptions = {};
+        let turnEscalatedTarget: { provider: LLMProvider; model: string } | undefined;
         if (forceDisableThinkingOnce) {
           primaryExtra.disableThinking = true;
           forceDisableThinkingOnce = false;
           escalateEffortOnce = false;
+          escalateModelOnce = false;
+        } else if (escalateModelOnce && options.escalateModel && modelEscalationsUsed < MAX_MODEL_ESCALATIONS && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState) {
+          escalateModelOnce = false;
+          escalateEffortOnce = false;
+          modelEscalationsUsed++;
+          turnEscalatedTarget = options.escalateModel;
+          await hostCallback('onWarning', () => options.onWarning?.(`[MODEL ESCALATION] Escalating recovery turn to ${turnEscalatedTarget!.provider}/${turnEscalatedTarget!.model} (${modelEscalationsUsed}/${MAX_MODEL_ESCALATIONS}).`));
         } else if (escalateEffortOnce && !guard && !retainProviderResponse && !retainProviderRequest) {
           escalateEffortOnce = false;
           const escalated = resolveAdaptiveEffort(currentRequest.provider, currentRequest.model);
@@ -970,11 +991,14 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         const baseOutboundMessages = options.pruneStaleToolOutputs && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState
           ? pruneStaleToolOutputs(currentRequest.messages).messages
           : currentRequest.messages;
+        const effectiveRequest = turnEscalatedTarget
+          ? { ...currentRequest, provider: turnEscalatedTarget.provider, model: turnEscalatedTarget.model, route: undefined }
+          : currentRequest;
         const outboundRequest = ephemeralNotices.length
-          ? { ...currentRequest, messages: [...baseOutboundMessages, ...ephemeralNotices] }
-          : baseOutboundMessages !== currentRequest.messages
-            ? { ...currentRequest, messages: baseOutboundMessages }
-            : currentRequest;
+          ? { ...effectiveRequest, messages: [...baseOutboundMessages, ...ephemeralNotices] }
+          : baseOutboundMessages !== effectiveRequest.messages
+            ? { ...effectiveRequest, messages: baseOutboundMessages }
+            : effectiveRequest;
         const isImageRejectionError = (err: unknown): boolean => {
           const status = (err as { status?: unknown })?.status;
           const msg = err instanceof Error ? err.message : String(err);
@@ -997,15 +1021,20 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         };
         let response: LLMResponse;
         try {
-          response = await request(outboundRequest, primaryExtra, true, primaryOperation);
+          response = await request(outboundRequest, primaryExtra, true, primaryOperation, Boolean(turnEscalatedTarget));
         } catch (reqError) {
           const errMsg = reqError instanceof Error ? reqError.message : String(reqError);
           if (!guard && !retainProviderResponse && !retainProviderRequest && isImageRejectionError(reqError) && stripImageBlocksInPlace(messages.current, errMsg)) {
             await hostCallback('onWarning', () => options.onWarning?.(`Provider rejected image attachment (${errMsg.slice(0, 140)}); stripping image blocks and retrying.`));
             const strippedOutbound = ephemeralNotices.length
-              ? { ...currentRequest, messages: [...messages.current, ...ephemeralNotices] }
-              : { ...currentRequest, messages: messages.current };
-            response = await request(strippedOutbound, primaryExtra, true, primaryOperation);
+              ? { ...effectiveRequest, messages: [...messages.current, ...ephemeralNotices] }
+              : { ...effectiveRequest, messages: messages.current };
+            response = await request(strippedOutbound, primaryExtra, true, primaryOperation, Boolean(turnEscalatedTarget));
+          } else if (!turnEscalatedTarget && options.escalateModel && modelEscalationsUsed < MAX_MODEL_ESCALATIONS && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState && reqError instanceof ProviderRefusalError) {
+            modelEscalationsUsed++;
+            const fallback = options.escalateModel;
+            await hostCallback('onWarning', () => options.onWarning?.(`[MODEL ESCALATION] Primary model refused; escalating turn to ${fallback.provider}/${fallback.model} (${modelEscalationsUsed}/${MAX_MODEL_ESCALATIONS}).`));
+            response = await request({ ...outboundRequest, provider: fallback.provider, model: fallback.model, route: undefined }, primaryExtra, true, primaryOperation, true);
           } else {
             throw reqError;
           }
@@ -1106,6 +1135,52 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
               await checkpoint('active');
               await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
               continue;
+            }
+          }
+          if (!truncated && !empty && !options.completionCheck && options.verifyModel &&
+              !councilVerifyUsed && allMutatedPaths.size > 0 && !activeWrapUpNotice &&
+              iterations < limit && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState) {
+            councilVerifyUsed = true;
+            const verifier = options.verifyModel;
+            const recentToolEvidence = messages.current
+              .filter(m => m.role === 'tool')
+              .slice(-4)
+              .map((m, idx) => `Tool result #${idx + 1}:\n${typeof m.content === 'string' ? m.content.slice(0, 1500) : JSON.stringify(m.content).slice(0, 1500)}`)
+              .join('\n\n');
+            const reviewMessages: Message[] = [
+              {
+                role: 'system',
+                content: 'You are an independent code/task completion reviewer. Given the original user request, modified files, recent tool outputs, and the worker agent\'s final summary, reply strictly with "PASS" if the work is concretely verified complete, or "FAIL: <concise specific defect or missing check>" if a real bug or unverified requirement remains.',
+              },
+              {
+                role: 'user',
+                content: `Original task:\n${options.prompt}\n\nModified files: ${[...allMutatedPaths].join(', ')}\n\nRecent tool outputs:\n${recentToolEvidence || '(none)'}\n\nWorker final summary:\n${response.content}`,
+              },
+            ];
+            try {
+              const review = await request(
+                { provider: verifier.provider, model: verifier.model, messages: reviewMessages, tools: [], route: undefined },
+                {},
+                false,
+                providerOperation('primary', primaryOperation.id),
+                true,
+              );
+              const verdictText = (review.content || '').trim();
+              if (/^FAIL\b/i.test(verdictText)) {
+                const feedback = verdictText.replace(/^FAIL\s*:?\s*/i, '').trim() || 'Independent verifier flagged incomplete work.';
+                await hostCallback('onWarning', () => options.onWarning?.(`[COUNCIL VERIFY] ${verifier.provider}/${verifier.model} flagged defect: ${feedback.slice(0, 180)}`));
+                messages.current.push({
+                  role: 'user',
+                  content: `[Independent Verifier Feedback (${verifier.provider}/${verifier.model})]\n${feedback}\n\nAddress this defect and verify with a concrete tool check before finalizing.`,
+                });
+                await checkpoint('active');
+                await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
+                continue;
+              }
+              await hostCallback('onWarning', () => options.onWarning?.(`[COUNCIL VERIFY] ${verifier.provider}/${verifier.model} approved completion.`));
+            } catch (verifyErr) {
+              const msg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
+              await hostCallback('onWarning', () => options.onWarning?.(`[COUNCIL VERIFY] Review call failed (${msg.slice(0, 120)}); proceeding with primary completion.`));
             }
           }
           if (!truncated && !empty && options.completionCheck) {
