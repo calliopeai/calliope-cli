@@ -7,6 +7,12 @@
 - Paint the interface with the Calliope AI Workbench brand from the design system's terminal token mapping instead of hand-picked ANSI colours, at the terminal's colour depth (truecolor, 256 or 16). `NO_COLOR` and a piped stdout now turn colour off, `FORCE_COLOR` overrides the detection, and `CALLIOPE_THEME=dark|light|no-color` overrides the stored theme for a run.
 - Headless runs no longer end as successful when a turn is cut off by the output limit or the model replies with nothing. They discard truncated tool calls, ask the model to continue (up to 3 times in a row, reported as `status` events with `continuing: true`), and exit 4 with an `error` if it still fails. Iteration, cost and time limits still apply (#470).
 
+## 3.18.1: OpenAI Responses reasoning defaults, Anthropic eager tool streaming, and multi-model recovery
+
+- Forward `options.disableThinking` into `AdapterLimits` in `src/providers/index.ts`, enable GA `eager_input_streaming: true` on non-bounded native Anthropic adaptive-thinking streams (preventing 70s-180s+ server-side `tool_use` JSON buffering stalls from tripping the stream idle watchdog), and install `onStreamReset` alongside headless internal streaming so mid-stream network drops retry cleanly (#608).
+- Default OpenAI Responses API reasoning models (`gpt-5*`, `o3`, `o4-mini`) to `medium` effort when non-bounded (`CALLIOPE_OPENAI_DEFAULT_EFFORT` to override or disable), enable internal streaming for OpenAI Responses models in headless mode, add `gpt-5*`/`gpt-4.1*`/`o3`/`o4-mini` pricing with prefix-snapshot lookup, parse OpenAI `cached_tokens` into `cacheReadInputTokens`, fix user `input_image.image_url` string format in `toResponsesInput`, and separate multi-item Responses text outputs with blank lines (#608).
+- Fix `LOOP GUARD` false positives during normal `edit_file`/`write_file` -> build/test cycles, recover once from HTTP 400 image-policy rejections by stripping rejected image blocks to a text fallback, append an autonomous headless execution directive when non-interactive, and emit cumulative JSON usage telemetry with Harbor fallback parsing (#608).
+
 ## 3.18.0: free-form /goal mode, Anthropic thinking continuity, harness upgrades, and Harbor benchmark adapter
 
 - Add free-form `/goal` (REPL) and `calliope goal` (CLI) with unlimited rounds by default, self-auditing completion markers, optional `--verify` shell gates, and automatic multi-day waiting across quota resets, rate limits, and transient network/overload errors (#599).
