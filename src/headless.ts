@@ -552,7 +552,19 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
         deadline: clock.deadline } } : {}),
       ...(!options.retainRuntimeState && !options.ledger ? {
         softBudgetWarning: true,
-        ...(clock.deadline !== null ? { softClock: { startedAt: clock.started, deadline: clock.deadline } } : {}),
+        pruneStaleToolOutputs: true,
+        autoVerifyOnMutate: !options.completionCheck && !options.answerQuestion && !options.toolRuntime,
+        adaptiveEffort: options.reasoningEffort === undefined && !options.toolRuntime,
+        ...(() => {
+          if (clock.deadline !== null) {
+            return { softClock: { startedAt: clock.started, deadline: clock.deadline } };
+          }
+          const softSec = Number(process.env.CALLIOPE_SOFT_DEADLINE_SEC);
+          if (Number.isFinite(softSec) && softSec >= 30) {
+            return { softClock: { startedAt: clock.started, deadline: clock.started + Math.floor(softSec * 1000) } };
+          }
+          return {};
+        })(),
         ...(!options.control ? { parallel: true } : {}),
       } : {}),
       captureToolOutput: true,

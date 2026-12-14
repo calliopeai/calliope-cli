@@ -106,3 +106,22 @@ def test_populate_context_post_run_skips_empty_steps(tmp_path: Path) -> None:
     ctx = AgentContext()
     agent.populate_context_post_run(ctx)
     assert not (tmp_path / "trajectory.json").exists()
+
+
+def test_infer_soft_deadline_from_task_toml_and_override(tmp_path: Path) -> None:
+    task_dir = tmp_path / "sample-task"
+    task_dir.mkdir()
+    (task_dir / "task.toml").write_text("[agent]\ntimeout_sec = 900.0\n", encoding="utf-8")
+
+    trial_dir = tmp_path / "trial"
+    logs_dir = trial_dir / "agent"
+    logs_dir.mkdir(parents=True)
+    (trial_dir / "config.json").write_text(
+        json.dumps({"task": {"path": str(task_dir)}, "agent": {"override_timeout_sec": None}, "timeout_multiplier": 1.0}),
+        encoding="utf-8",
+    )
+    agent = _make_agent(logs_dir)
+    assert agent._infer_soft_deadline_sec() == 840
+
+    agent_override = _make_agent(logs_dir, soft_deadline_sec=300)
+    assert agent_override._infer_soft_deadline_sec() == 300
