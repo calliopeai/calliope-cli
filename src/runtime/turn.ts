@@ -14,6 +14,10 @@ import { selectRoute, formatRoutingDecision, adaptRoutingPrompt, RoutingUnavaila
 import { autoCompress, type CompressionResult } from '../auto-compressor.js';
 import { withScope } from '../scope.js';
 import { analyzeDependencies } from '../parallel-tools.js';
+import { pruneStaleToolOutputs } from './tool-pruning.js';
+import { getDiscoveredModels } from '../model-detection.js';
+import { requiresResponsesAPI } from '../providers/openai.js';
+import type { ReasoningEffort } from '../models/index.js';
 import { getModelContextLimit } from '../model-detection.js';
 import { isLocalBackend } from '../local-model.js';
 import { resolveIterationLimit } from '../iteration-limit.js';
@@ -128,6 +132,12 @@ export interface TurnOptions {
   softBudgetWarning?: boolean;
   /** Optional wall-clock window for soft wrap-up warnings without enabling runtime state capture. */
   softClock?: { startedAt: number; deadline: number | null };
+  /** Non-destructively prune stale bulky tool outputs in batched watermarks for long-horizon runs. */
+  pruneStaleToolOutputs?: boolean;
+  /** In autonomous headless mode, inject at most one verification turn if code files were mutated without a passing check afterward. */
+  autoVerifyOnMutate?: boolean;
+  /** Step up reasoning effort for one recovery turn when LOOP GUARD fires and no explicit effort is pinned. */
+  adaptiveEffort?: boolean;
   /** Runs after the writer and control observation, before any later effect. */
   onRuntimeStateCommitted?: (state: Readonly<TurnRuntimeState>, progress: Readonly<TurnProgress>, signal?: AbortSignal) => Promise<void>;
   /** Persist consumed iteration/check allowance before effects through the checkpoint writer. */
@@ -328,10 +338,32 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   const recentToolCalls: Array<{ sig: string; outputSnippet: string }> = [];
   let consecutiveToolFailures = 0;
   let pendingLoopGuardNotice: string | undefined;
+  let escalateEffortOnce = false;
+  let autoVerifyUsed = false;
+  const mutatedPathsSinceCheck = new Set<string>();
   const MUTATING_FILE_TOOLS = new Set(['write_file', 'edit_file']);
+  const VERIFIABLE_FILE_PATTERN = /(?:^|\/)(?:Makefile|GNUmakefile|CMakeLists\.txt|Dockerfile|Justfile|Rakefile|Gemfile|Procfile)$|\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyw|r|R|c|cc|cpp|cxx|h|hh|hpp|go|rs|java|kt|scala|rb|php|pl|sh|bash|zsh|fish|sql|html|htm|css|scss|cob|cbl|f90|f95|ml|mli|v|sv|vhd|zig|nim|lua|el|clj|ex|exs|erl|hs|json|yaml|yml|toml|ini|cfg|conf|xml|gradle|mk|cmake|service|socket)$/i;
+  const TRIVIAL_READONLY_SHELL_PATTERN = /^\s*(?:ls|ll|pwd|cat|head|tail|wc|stat|file|which|type|id|whoami|uname|date|echo|printf|true|find|grep|rg|ag|sed\s+-n|awk|git\s+(?:status|diff|log|show|branch))\b/;
+  const isTrivialReadOnlyShell = (command: string): boolean => {
+    const trimmed = command.trim();
+    if (!trimmed) return true;
+    if (/[;&|]{1,2}/.test(trimmed) || /\n/.test(trimmed)) return false;
+    return TRIVIAL_READONLY_SHELL_PATTERN.test(trimmed);
+  };
   const recordToolForLoopGuard = (call: ToolCall, result: ToolResult): void => {
-    if (!options.softBudgetWarning) return;
     const failed = Boolean(result.isError) || (call.name === 'shell' && /^Exit code [1-9]\d*/.test(result.result));
+    if (MUTATING_FILE_TOOLS.has(call.name) && !failed) {
+      const targetPath = typeof call.arguments.path === 'string' ? call.arguments.path : '';
+      if (targetPath && VERIFIABLE_FILE_PATTERN.test(targetPath)) {
+        mutatedPathsSinceCheck.add(targetPath);
+      }
+    } else if (call.name === 'shell' && !failed) {
+      const cmd = typeof call.arguments.command === 'string' ? call.arguments.command : '';
+      if (!isTrivialReadOnlyShell(cmd)) {
+        mutatedPathsSinceCheck.clear();
+      }
+    }
+    if (!options.softBudgetWarning) return;
     consecutiveToolFailures = failed ? consecutiveToolFailures + 1 : 0;
     // A successful file edit/write changes workspace state, so re-running the same
     // build/test command afterward is normal iteration rather than a stuck loop.
@@ -351,8 +383,20 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       pendingLoopGuardNotice = stuckIdentical
         ? `[LOOP GUARD: You ran the exact same ${call.name} call ${identicalCount} times without new progress. Stop repeating it and try a different approach.]`
         : `[LOOP GUARD: ${consecutiveToolFailures} consecutive tool/command failures. Step back, read the exact error output carefully, and switch to a different strategy instead of retrying the same pattern.]`;
+      if (options.adaptiveEffort && options.reasoningEffort === undefined) {
+        escalateEffortOnce = true;
+      }
       if (consecutiveToolFailures >= 3) consecutiveToolFailures = 0;
     }
+  };
+  const resolveAdaptiveEffort = (provider: LLMProvider, model: string): ReasoningEffort | undefined => {
+    if (provider !== 'anthropic' && !(provider === 'openai' && requiresResponsesAPI(model))) return undefined;
+    const discovered = getDiscoveredModels(provider)?.find(m => m.id === model || m.aliases?.includes(model));
+    const supported = discovered?.reasoningEfforts;
+    if (!supported?.length) return undefined;
+    if (supported.includes('high')) return 'high';
+    if (supported.includes('medium')) return 'medium';
+    return undefined;
   };
   const computeSoftBudgetNotice = (): string | undefined => {
     if (!options.softBudgetWarning) return undefined;
@@ -361,7 +405,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     if (clock && clock.deadline !== null) {
       const totalMs = Math.max(1, clock.deadline - clock.startedAt);
       const remainingMs = clock.deadline - Date.now();
-      const thresholdMs = Math.min(120_000, Math.max(15_000, totalMs * 0.15));
+      const thresholdMs = Math.min(180_000, Math.max(20_000, totalMs * 0.15));
       if (remainingMs > 2_000 && remainingMs <= thresholdMs) {
         reasons.push(`~${Math.max(1, Math.round(remainingMs / 1000))}s remaining`);
       }
@@ -607,7 +651,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           throw failure;
         }
       } } : {}),
-      reasoningEffort: options.reasoningEffort,
+      reasoningEffort: extra.reasoningEffort ?? options.reasoningEffort,
       ...(paidFallback ? { maxProviderRetries: 0 } : options.maxProviderRetries !== undefined ? { maxProviderRetries: options.maxProviderRetries } : {}),
       selectionMode: origin.provider === 'auto' ? 'auto' : 'explicit',
       onThinking: stream ? options.onThinking : undefined,
@@ -894,8 +938,19 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         await boundary(false);
         throwIfCancelled(signal);
         const primaryOperation = providerOperation('primary');
-        const primaryExtra: ChatOptions = forceDisableThinkingOnce ? { disableThinking: true } : {};
-        forceDisableThinkingOnce = false;
+        const primaryExtra: ChatOptions = {};
+        if (forceDisableThinkingOnce) {
+          primaryExtra.disableThinking = true;
+          forceDisableThinkingOnce = false;
+          escalateEffortOnce = false;
+        } else if (escalateEffortOnce && !guard && !retainProviderResponse && !retainProviderRequest) {
+          escalateEffortOnce = false;
+          const escalated = resolveAdaptiveEffort(currentRequest.provider, currentRequest.model);
+          if (escalated) {
+            primaryExtra.reasoningEffort = escalated;
+            await hostCallback('onWarning', () => options.onWarning?.(`[ADAPTIVE EFFORT] Escalating reasoning effort to ${escalated} for recovery turn.`));
+          }
+        }
         const freshWrapUp = computeSoftBudgetNotice();
         if (freshWrapUp) {
           activeWrapUpNotice = freshWrapUp;
@@ -912,9 +967,14 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           await hostCallback('onWarning', () => options.onWarning?.(loopMsg));
           ephemeralNotices.push({ role: 'system', content: loopMsg });
         }
+        const baseOutboundMessages = options.pruneStaleToolOutputs && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState
+          ? pruneStaleToolOutputs(currentRequest.messages).messages
+          : currentRequest.messages;
         const outboundRequest = ephemeralNotices.length
-          ? { ...currentRequest, messages: [...currentRequest.messages, ...ephemeralNotices] }
-          : currentRequest;
+          ? { ...currentRequest, messages: [...baseOutboundMessages, ...ephemeralNotices] }
+          : baseOutboundMessages !== currentRequest.messages
+            ? { ...currentRequest, messages: baseOutboundMessages }
+            : currentRequest;
         const isImageRejectionError = (err: unknown): boolean => {
           const status = (err as { status?: unknown })?.status;
           const msg = err instanceof Error ? err.message : String(err);
@@ -1030,6 +1090,24 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         if (!pendingCalls?.length) {
           effect({ kind: 'quiescent' });
           if (await boundary(true)) { await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations)); continue; }
+          if (!truncated && !empty && !options.completionCheck && options.autoVerifyOnMutate &&
+              !autoVerifyUsed && mutatedPathsSinceCheck.size > 0 && !activeWrapUpNotice &&
+              iterations < limit && !guard && !retainProviderResponse && !retainProviderRequest) {
+            const autoVerifyEnv = process.env.CALLIOPE_AUTO_VERIFY?.trim().toLowerCase();
+            if (autoVerifyEnv !== '0' && autoVerifyEnv !== 'off' && autoVerifyEnv !== 'false') {
+              autoVerifyUsed = true;
+              const files = [...mutatedPathsSinceCheck].slice(0, 6).join(', ');
+              const nudge = `[AUTO-VERIFY] Modified ${files} without a passing verification check after the last edit; requesting one verification pass.`;
+              await hostCallback('onWarning', () => options.onWarning?.(nudge));
+              messages.current.push({
+                role: 'user',
+                content: `[Verification Check] You modified ${files} without running a passing build or test verification command after your last edit. Run the relevant build or test command now (e.g. pytest, npm test, make, or executing your script/binary) and confirm non-empty passing output before giving your final response.`,
+              });
+              await checkpoint('active');
+              await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
+              continue;
+            }
+          }
           if (!truncated && !empty && options.completionCheck) {
             try {
               if (progress) {
