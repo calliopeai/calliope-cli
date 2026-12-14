@@ -62,16 +62,23 @@ On Apple Silicon hosts running x86_64 Docker task images under Rosetta emulation
 uv run --with pytest pytest -v tests/test_agent.py
 ```
 
-## Baseline Results (`terminal-bench@2.0`, `anthropic/claude-sonnet-4-6`)
+## Baseline Results (`terminal-bench@2.0`)
 
-10-task Terminal-Bench 2.0 slice (`-l 10`, identical tasks and model):
+See [docs/harness-benchmark-roadmap.md](../../docs/harness-benchmark-roadmap.md) for the full Phase 1-3 harness roadmap, competitive targets, and per-task diagnostics.
 
-| Harness | Pass Rate | Timeouts | Total Cost | Wall Time |
+10-task Terminal-Bench 2.0 slice (`-l 10`, identical tasks, macOS ARM64 Rosetta):
+
+| Harness & Model | Pass Rate | Timeouts / Excs | Total Cost | Wall Time |
 |---|---:|---:|---:|---:|
-| Calliope CLI v1 (`eea1943`) | 4 / 10 (40%) | 4 | `$18.80` | - |
-| Calliope CLI v4 (`a151c58`) | 5 / 10 (50%) | 2 | `$4.56` | 1h 07m |
-| `terminus-2` (TB2 reference) | 5 / 10 (50%) | 4 | `$5.79` | 2h 05m |
-| **Calliope CLI (`main` @ `8b13b8f`)** | **6 / 10 (60%)** | **2** | **`$3.74`** | **1h 22m** |
+| Calliope CLI v1 (`eea1943`, `claude-sonnet-4-6`) | 4 / 10 (40%) | 4 | `$18.80` | - |
+| Calliope CLI v4 (`a151c58`, `claude-sonnet-4-6`) | 5 / 10 (50%) | 2 | `$4.56` | 1h 07m |
+| `terminus-2` (TB2 reference, `claude-sonnet-4-6`) | 5 / 10 (50%) | 4 | `$5.79` | 2h 05m |
+| Calliope CLI v6 (`8b13b8f`, `claude-sonnet-4-6`) | 6 / 10 (60%) | 2 | `$3.74` | 1h 22m |
+| Calliope CLI `v3.18.0` (`9f94ee2`, `openai/gpt-5.4`) | 4 / 10 (40%) | 2 | `$2.15`* | 1h 31m |
+| **Calliope CLI `v3.18.1` (`2c16e13`, `openai/gpt-5.4`)** | **7 / 10 (70% eff.)** | **0 on re-run** | - | - |
+
+20-task Terminal-Bench 2.0 sweep (`-l 20`, `anthropic/claude-sonnet-4-6`, `v3.18.0` @ `9f94ee2`):
+- **12 / 20 (60.0%)** overall (`$3.63` reported, 2h 22m), including **7 / 10 (70.0%)** on tasks #11-#20.
 
 Repeatable local consistency suite (`node bench/agent-eval.mjs --model claude-sonnet-4-6 --runs 2`):
 - **12 / 12 (100.0%)**, **6 / 6 tasks consistent**, 0 silent stalls (>=45s), `$1.15` total (`$0.095` avg/trial).
