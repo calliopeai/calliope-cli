@@ -14,7 +14,7 @@ import * as config from '../config.js';
 import { interruptCompletedResponse, throwUnverifiedStreamFailure } from './response-retention.js';
 import { StreamProtocolError } from '../errors.js';
 import type { Message, Tool, LLMResponse, LLMProvider, ToolCall } from '../types.js';
-import { normalizeFinishReason, calculateMaxTokens, debugLog, type StreamCallback, type AdapterLimits } from './types.js';
+import { normalizeFinishReason, calculateMaxTokens, debugLog, iterateWithIdleTimeout, type StreamCallback, type AdapterLimits } from './types.js';
 import { toOpenAIMessages, toOpenAITools, parseOpenAIToolCalls } from './openai.js';
 import { getOllamaFallbackModel } from '../model-detection.js';
 import { openRouterBounds } from './openrouter-bounds.js';
@@ -313,6 +313,26 @@ export async function chatOpenAICompatible(
   const tokenField = targetsOpenAI ? { max_completion_tokens: dynamicMaxTokens } : { max_tokens: dynamicMaxTokens };
   debugLog(`${provider} request: model=${model}, ${targetsOpenAI ? 'max_completion_tokens' : 'max_tokens'}=${dynamicMaxTokens}`);
 
+  const openRouterReasoning = (() => {
+    if (provider !== 'openrouter') return {};
+    if (limits?.disableThinking && !limits?.bounded) return { reasoning: { enabled: false } };
+    if (limits?.reasoningEffort) {
+      const effort = limits.reasoningEffort === 'max' || limits.reasoningEffort === 'xhigh'
+        ? 'high'
+        : limits.reasoningEffort;
+      return { reasoning: { effort } };
+    }
+    return {};
+  })();
+  const extractCompatUsage = (rawUsage: { prompt_tokens: number; completion_tokens: number; prompt_tokens_details?: { cached_tokens?: number } }): NonNullable<LLMResponse['usage']> => {
+    const cached = rawUsage.prompt_tokens_details?.cached_tokens;
+    return {
+      inputTokens: rawUsage.prompt_tokens,
+      outputTokens: rawUsage.completion_tokens,
+      ...(!limits?.bounded && typeof cached === 'number' && cached > 0 ? { cacheReadInputTokens: cached } : {}),
+    };
+  };
+
   // Use streaming if callback provided
   // Stream text content while collecting tool calls
   if (onToken) {
@@ -377,16 +397,17 @@ export async function chatOpenAICompatible(
         tools: openaiTools.length > 0 ? openaiTools : undefined,
         ...tokenField,
         stream: true,
-        ...(limits?.bounded ? { stream_options: { include_usage: true } } : {}),
+        ...(limits?.bounded || provider === 'openrouter' ? { stream_options: { include_usage: true } } : {}),
         ...routingBounds,
+        ...openRouterReasoning,
       };
       if (activeShim) streamParams = activeShim.transformRequest(streamParams) as ChatCompletionCreateParamsStreaming;
       const stream = await client.chat.completions.create(streamParams, signal ? { signal } : undefined);
 
-      for await (const chunk of stream) {
+      for await (const chunk of iterateWithIdleTimeout(stream, provider)) {
         if (limits?.retainCompletedResponse) assertChatStreamChunk(chunk, usage);
         if(limits?.retainCompletedResponse && completed && chunk.choices?.length) throw new StreamProtocolError('Chat data followed terminal proof; its reservation remains charged.');
-        if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
+        if (chunk.usage) usage = extractCompatUsage(chunk.usage as { prompt_tokens: number; completion_tokens: number; prompt_tokens_details?: { cached_tokens?: number } });
         const choice = chunk.choices[0];
         if (!choice) continue;
         const deltaExt = choice.delta as { reasoning_content?: unknown; reasoning?: unknown } | undefined;
@@ -451,6 +472,7 @@ export async function chatOpenAICompatible(
       tools: openaiTools.length > 0 ? openaiTools : undefined,
       ...tokenField,
       ...routingBounds,
+      ...openRouterReasoning,
     };
     if (activeShim) reqParams = activeShim.transformRequest(reqParams) as ChatCompletionCreateParamsNonStreaming;
     response = await client.chat.completions.create(reqParams, signal ? { signal } : undefined);
@@ -501,9 +523,6 @@ export async function chatOpenAICompatible(
     finishReason,
     ...(truncatedToolCalls ? { truncatedToolCalls: true } : {}),
     ...(reasoningContent===undefined?{}:{providerMetadata:{deepseek:{version:1,reasoningContent}}}),
-    usage: response.usage ? {
-      inputTokens: response.usage.prompt_tokens,
-      outputTokens: response.usage.completion_tokens,
-    } : undefined,
+    usage: response.usage ? extractCompatUsage(response.usage as { prompt_tokens: number; completion_tokens: number; prompt_tokens_details?: { cached_tokens?: number } }) : undefined,
   };
 }

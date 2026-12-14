@@ -259,3 +259,41 @@ export function normalizeFinishReason(reason: string | null | undefined, hasTool
   if (value && ['length', 'max_tokens', 'max_output_tokens', 'incomplete', 'model_context_window_exceeded', 'pause_turn'].includes(value)) return 'length';
   return hasTools || value === 'tool_use' || value === 'tool_calls' ? 'tool_use' : 'stop';
 }
+
+export function getStreamIdleTimeoutMs(): number {
+  const env = process.env.CALLIOPE_STREAM_IDLE_TIMEOUT_MS?.trim().toLowerCase();
+  if (env === '0' || env === 'off' || env === 'none') return 0;
+  const raw = Number(env);
+  return Number.isFinite(raw) && raw > 0 ? raw : 180_000;
+}
+
+/**
+ * Iterate an async stream with a per-chunk idle timeout while preserving the
+ * caller's exact AbortSignal identity on the underlying transport request.
+ */
+export async function* iterateWithIdleTimeout<T>(
+  iterable: AsyncIterable<T> & { controller?: { abort?: () => void } },
+  providerLabel: string,
+  idleTimeoutMs = getStreamIdleTimeoutMs(),
+): AsyncGenerator<T> {
+  if (idleTimeoutMs <= 0) {
+    yield* iterable;
+    return;
+  }
+  const iterator = iterable[Symbol.asyncIterator]();
+  while (true) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const nextResult = await new Promise<IteratorResult<T>>((resolve, reject) => {
+      timer = setTimeout(() => {
+        try { iterable.controller?.abort?.(); } catch { /* ignore */ }
+        void iterator.return?.().catch(() => {});
+        reject(new Error(`${providerLabel} stream stalled with no events for ${Math.round(idleTimeoutMs / 1000)}s`));
+      }, idleTimeoutMs);
+      iterator.next().then(resolve, reject);
+    }).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+    if (nextResult.done) return;
+    yield nextResult.value;
+  }
+}

@@ -273,6 +273,11 @@ class CalliopeAgent(BaseInstalledAgent):
             )
         parsed_provider, model_id = self._parse_model_name(self.model_name)
         raw_provider = access.provider or parsed_provider
+        if not raw_provider and "/" in model_id:
+            prefix, rest = model_id.split("/", 1)
+            if prefix.lower() in _PROVIDER_ALIASES and rest:
+                raw_provider = prefix
+                model_id = rest
         env = dict(access.env)
 
         # Normalize credential env vars expected by Calliope CLI.
@@ -296,10 +301,16 @@ class CalliopeAgent(BaseInstalledAgent):
                 env["OPENAI_COMPAT_BASE_URL"] = access.execution_base_url
                 if access.api_key:
                     env["OPENAI_COMPAT_API_KEY"] = access.api_key
-        elif calliope_provider and access.api_key:
+        elif calliope_provider:
             key_var = _PROVIDER_KEY_ENV.get(calliope_provider)
             if key_var:
-                env.setdefault(key_var, access.api_key)
+                resolved_key = (
+                    (access.api_key if access.provider else None)
+                    or env.get(key_var)
+                    or self._get_env(key_var)
+                )
+                if resolved_key:
+                    env.setdefault(key_var, resolved_key)
 
         if calliope_provider == "google" and "GOOGLE_API_KEY" not in env:
             gemini_key = env.get("GEMINI_API_KEY") or self._get_env("GEMINI_API_KEY")
@@ -473,12 +484,19 @@ class CalliopeAgent(BaseInstalledAgent):
 
         input_tokens = done_data.get("inputTokens") if "inputTokens" in done_data else latest_usage.get("inputTokens")
         output_tokens = done_data.get("outputTokens") if "outputTokens" in done_data else latest_usage.get("outputTokens")
+        cache_tokens = (
+            done_data.get("cacheReadInputTokens")
+            if "cacheReadInputTokens" in done_data
+            else latest_usage.get("cacheReadInputTokens")
+        )
         cost_usd = done_data.get("costUsd") if "costUsd" in done_data else latest_usage.get("costUsd")
 
         if isinstance(input_tokens, (int, float)):
             context.n_input_tokens = int(input_tokens)
         if isinstance(output_tokens, (int, float)):
             context.n_output_tokens = int(output_tokens)
+        if isinstance(cache_tokens, (int, float)) and cache_tokens > 0:
+            context.n_cache_tokens = int(cache_tokens)
         if isinstance(cost_usd, (int, float)):
             context.cost_usd = float(cost_usd)
 

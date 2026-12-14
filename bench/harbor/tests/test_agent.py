@@ -125,3 +125,36 @@ def test_infer_soft_deadline_from_task_toml_and_override(tmp_path: Path) -> None
 
     agent_override = _make_agent(logs_dir, soft_deadline_sec=300)
     assert agent_override._infer_soft_deadline_sec() == 300
+
+
+def test_resolve_google_prefix_and_cache_tokens(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "goog-secret")
+    agent = _make_agent(tmp_path, model_name="google/gemini-3.1-pro-preview")
+    # When LiteLLM does not recognize the provider prefix, Harbor leaves provider=None
+    # and may populate api_key with an unrelated fallback key (e.g. OPENAI_API_KEY).
+    access = SimpleNamespace(
+        provider=None,
+        api_key="sk-unrelated-openai-fallback",
+        execution_base_url=None,
+        model_api_format=None,
+        env={"OPENAI_API_KEY": "sk-unrelated-openai-fallback"},
+    )
+    provider, model_id, env = agent._resolve_provider_and_env(access)  # type: ignore[arg-type]
+    assert provider == "google"
+    assert model_id == "gemini-3.1-pro-preview"
+    assert env["GOOGLE_API_KEY"] == "goog-secret"
+
+    events = [
+        {"type": "done", "timestamp": "2026-12-14T00:00:01Z", "data": {
+            "costUsd": 0.42, "inputTokens": 50000, "outputTokens": 2000, "cacheReadInputTokens": 40000
+        }},
+    ]
+    (tmp_path / "calliope.jsonl").write_text(
+        "\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8"
+    )
+    ctx = AgentContext()
+    agent.populate_context_post_run(ctx)
+    assert ctx.n_input_tokens == 50000
+    assert ctx.n_output_tokens == 2000
+    assert ctx.n_cache_tokens == 40000
+    assert ctx.cost_usd == 0.42

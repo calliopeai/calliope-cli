@@ -18,7 +18,8 @@ export function probeMessages(scenario) {
   return [{ role: 'user', content: scenario === 'tool' ? 'Call echo exactly once with text="hello". Do not write prose.' : `Reply with exactly: ${PROBE_TEXT}` }];
 }
 export function normalize(response) {
-  return { content: response.content, finishReason: response.finishReason, usage: response.usage ?? null,
+  return { content: response.content, finishReason: response.finishReason,
+    usage: response.usage ? { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens } : null,
     tools: (response.toolCalls ?? []).map(call => ({ name: call.name, arguments: call.arguments })) };
 }
 /** Dispatch directly to adapters so retry policy cannot disguise wire failures. */
