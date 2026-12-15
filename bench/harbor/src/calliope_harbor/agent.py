@@ -197,9 +197,27 @@ class CalliopeAgent(BaseInstalledAgent):
         ):
             return
 
-        await self.ensure_system_dependencies(
-            environment, ("curl", "bash", "tar", "ca_certificates")
-        )
+        try:
+            await self.ensure_system_dependencies(
+                environment, ("curl", "bash", "tar", "ca_certificates")
+            )
+        except Exception:
+            # Handle EOL Debian containers (e.g. bullseye where deb.debian.org/debian-security returns 404).
+            await self.exec_as_root(
+                environment,
+                command=(
+                    "set -euo pipefail; "
+                    "if ! command -v curl >/dev/null 2>&1; then "
+                    "if [ -f /etc/apt/sources.list ]; then "
+                    "sed -i -E 's|https?://deb\\.debian\\.org/debian-security|http://archive.debian.org/debian-security|g; "
+                    "s|https?://security\\.debian\\.org/debian-security|http://archive.debian.org/debian-security|g; "
+                    "s|https?://deb\\.debian\\.org/debian|http://archive.debian.org/debian|g' /etc/apt/sources.list; "
+                    "fi; "
+                    "apt-get -o Acquire::Check-Valid-Until=false update && "
+                    "apt-get install -y --no-install-recommends curl ca-certificates tar bash; "
+                    "fi"
+                ),
+            )
 
         if self.options.local_tarball:
             tarball = Path(self.options.local_tarball).expanduser().resolve()
