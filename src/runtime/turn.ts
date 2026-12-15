@@ -834,7 +834,18 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           signal, timeoutMs: Math.min(120000, guard ? Math.max(1, guard.deadline - Date.now()) : 120000),
           onOutput: chunk => options.onToolOutput?.(outputCall, chunk),
         });
-        return await executeTool(call, options.cwd, Math.min(120000,guard?Math.max(1,guard.deadline-Date.now()):120000), chunk => options.onToolOutput?.(outputCall, chunk), {
+        const softCapMs = options.softClock?.deadline != null && !guard && call.name === 'shell'
+          ? Math.max(15_000, Math.floor(options.softClock.deadline - Date.now() - 15_000))
+          : undefined;
+        const effectiveCall = softCapMs !== undefined && typeof call.arguments?.timeout_ms === 'number' && call.arguments.timeout_ms > softCapMs
+          ? { ...call, arguments: { ...call.arguments, timeout_ms: softCapMs } }
+          : call;
+        const defaultTimeoutMs = Math.min(
+          120000,
+          guard ? Math.max(1, guard.deadline - Date.now()) : 120000,
+          softCapMs ?? 120000,
+        );
+        return await executeTool(effectiveCall, options.cwd, defaultTimeoutMs, chunk => options.onToolOutput?.(outputCall, chunk), {
       ...options.toolOptions, ...(guard?{authority:guard.check,brain:{...guard.brainContext(),runlog,mode:options.mode},fs:agentFiles(guard,options.execution!.agentId,call,signal)}:{}), signal, appendAnchorHash: isLocalBackend(currentRequest.provider), auditPermission: event => runlog.policyEvent(event),
     }); } catch (error) {
         throwIfCancelled(signal);
@@ -1105,8 +1116,13 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           }
           await hostCallback('onContinue', () => options.onContinue?.({ reason: truncated ? 'length' : 'empty', attempt: continuations, max: MAX_CONSECUTIVE_CONTINUATIONS, iteration: iterations }));
           const exhaustedThinkingOnly = truncated && !response.content?.trim() && !pendingCalls?.length;
-          if (exhaustedThinkingOnly) {
+          const truncatedTool = truncated && !!response.truncatedToolCalls;
+          if (exhaustedThinkingOnly || (truncated && continuations >= 2)) {
             forceDisableThinkingOnce = true;
+          }
+          if (truncatedTool) {
+            messages.current.push({ role: 'user', content: 'Your previous turn hit the output token limit while generating a tool call and the truncated tool call was discarded. Split the work into smaller incremental tool calls or shorter files/commands and continue now.' });
+          } else if (exhaustedThinkingOnly) {
             messages.current.push({ role: 'user', content: 'Your previous turn exhausted the output token limit during internal reasoning before emitting a response or tool call. Proceed immediately with a concrete tool call or incremental step now.' });
           } else {
             messages.current.push({ role: 'user', content: 'Please continue where you left off.' });
