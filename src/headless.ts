@@ -7,6 +7,7 @@
  */
 
 import { runTurn } from './runtime/index.js';
+import { detectContainerLimits, formatContainerLimitsNote } from './runtime/container-limits.js';
 import { MAX_CONSECUTIVE_CONTINUATIONS, type TurnOptions, type TurnTotals } from './runtime/turn.js';
 import { claimTurnRecovery, type PreparedTurnRecovery, type ActiveTurnRecovery } from './runtime/turn-recovery.js';
 import type { RuntimeControl, ControlCheckpoint, ControlReadyCheckpoint, ControlReceipt } from './runtime/control.js';
@@ -525,8 +526,11 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
   // A hosted workspace is not a filesystem grant to this SDK process. Its
   // caller supplies initial context through the prompt or the declared tools.
   const memoryContext = recovery || options.toolRuntime ? '' : contextGuard ? memory.buildMemoryContext(cwd, { allowPath: file => !contextGuard.check({ id: 'context', name: 'read_file', arguments: { path: file } }) }) : memory.buildMemoryContext(cwd);
+  const containerLimitsNote = !options.toolRuntime && !execution && process.env.CALLIOPE_CONTAINER === '1'
+    ? formatContainerLimitsNote(detectContainerLimits())
+    : '';
   const containerNote = !options.toolRuntime && !execution && process.env.CALLIOPE_CONTAINER === '1' && process.env.CALLIOPE_SCOPE === '/'
-    ? '\n\n[Container Environment]\nYou are running directly inside the target Linux container with root filesystem scope (/). Execute requested package installs, system configurations, and services live on this machine rather than only writing setup scripts.'
+    ? `\n\n[Container Environment]\nYou are running directly inside the target Linux container with root filesystem scope (/). Execute requested package installs, system configurations, and services live on this machine rather than only writing setup scripts.${containerLimitsNote}`
     : '';
   const autonomousNote = !options.toolRuntime && !execution && !options.answerQuestion && !options.retainRuntimeState
     ? '\n\n[Autonomous Headless Mode]\nYou are running non-interactively with no human available to respond. Complete the task autonomously using your tools, never pause to ask permission to continue, and verify your changes by running the actual build or test runner and checking its output.'
