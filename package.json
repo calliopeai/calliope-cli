@@ -1,6 +1,6 @@
 {
   "name": "@calliopelabs/cli",
-  "version": "3.19.0",
+  "version": "3.19.1",
   "description": "The private-AI agent CLI - one terminal agent for any model backend, including the ones you run yourself",
   "keywords": [
     "ai",
@@ -66,6 +66,7 @@
     "docs/releases/3.18.0.md",
     "docs/releases/3.18.1.md",
     "docs/releases/3.19.0.md",
+    "docs/releases/3.19.1.md",
     "docs/observability.md"
   ],
   "scripts": {

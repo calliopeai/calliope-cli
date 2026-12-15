@@ -7,6 +7,12 @@
 - Paint the interface with the Calliope AI Workbench brand from the design system's terminal token mapping instead of hand-picked ANSI colours, at the terminal's colour depth (truecolor, 256 or 16). `NO_COLOR` and a piped stdout now turn colour off, `FORCE_COLOR` overrides the detection, and `CALLIOPE_THEME=dark|light|no-color` overrides the stored theme for a run.
 - Headless runs no longer end as successful when a turn is cut off by the output limit or the model replies with nothing. They discard truncated tool calls, ask the model to continue (up to 3 times in a row, reported as `status` events with `continuing: true`), and exit 4 with an `error` if it still fails. Iteration, cost and time limits still apply (#470).
 
+## 3.19.1: Container cgroup build sizing, soft-deadline shell caps, and Phase 2 x86_64 benchmarks
+
+- Detect Linux cgroup v2/v1 container CPU and memory quotas (`src/runtime/container-limits.ts`) and inject exact effective build parallelism guidance into `CALLIOPE_CONTAINER=1` sessions (replacing host `-j$(nproc)` in `BASE_PROMPT`), eliminating kernel `CONSTRAINT_MEMCG` OOM kills on parallel C++/OCaml/Coq builds inside resource-capped containers (#629).
+- Cap per-call `shell` `timeout_ms` to the remaining `CALLIOPE_SOFT_DEADLINE_SEC` window (leaving a 15s wrap-up buffer) so long-running shell commands never blow past `[BUDGET WRAP-UP]` into hard runner kills, add explicit chunked-write feedback when `truncatedToolCalls` occur on output-limit continuations, and trigger `disableThinking` on repeated `length` continuations (`continuations >= 2`) even when preamble text was emitted (#630).
+- Add EOL Debian (`bullseye`) `archive.debian.org` apt fallback to `bench/harbor/src/calliope_harbor/agent.py` and record full 89-task native x86_64 Terminal-Bench 2.0 results across 4 frontier models (356 trials, 0 infra/setup errors: Gemini 3.1 Pro 67.4%, GPT-5.4 61.8% at `$0.46`/task, Claude Opus 4.6 58.4%, Claude Sonnet 4.6 51.7%; 79.8% 3-flagship union / 80.9% 4-model union) (#630, #631).
+
 ## 3.19.0: Phase 1 multi-model harness upgrades, persistent shell sessions, and Google Gemini / OpenRouter parity
 
 - Add batched-watermark stale tool-output pruning (`src/runtime/tool-pruning.ts`, disable with `CALLIOPE_TOOL_PRUNING=off`) to collapse older >1.5 KB tool outputs and base64 images while keeping the last 8 tool turns verbatim and preserving prompt-cache prefix stability (#621).
