@@ -66,7 +66,18 @@ uv run --with pytest pytest -v tests/test_agent.py
 
 See [docs/harness-benchmark-roadmap.md](../../docs/harness-benchmark-roadmap.md) for the full Phase 1-3 harness roadmap, competitive targets, and per-task diagnostics.
 
-10-task Terminal-Bench 2.0 slice (`-l 10`, identical tasks, macOS ARM64 Rosetta):
+### Full 89-Task Native x86_64 Matrix (`1bf1cba`, PRs `#629`-`#630`, 356 trials, 0 infra/setup errors)
+
+| Model | Effort | Pass Rate (89 tasks) | Total Cost | Avg / Task | Cache Hit |
+|---|---|---:|---:|---:|---:|
+| `google/gemini-3.1-pro-preview` | default | **60 / 89 (67.4%)** (`68.2%` ex-env `/app`) | `$63.08` | `$0.71` | 75.0% |
+| `openai/gpt-5.4` | default `medium` | **55 / 89 (61.8%)** | **`$40.83`** | **`$0.46`** | **82.8%** |
+| `anthropic/claude-opus-4-6` | `medium` | **52 / 89 (58.4%)** | `$106.72` | `$1.20` | 77.2% |
+| `anthropic/claude-sonnet-4-6` | `low` | **46 / 89 (51.7%)** | `$66.89` | `$0.75` | 79.3% |
+
+Cross-model union: **71 / 89 (79.8%)** across the 3 flagships, **72 / 89 (80.9%)** across all 4 models.
+
+### Earlier 10-Task Slice (`-l 10`, identical tasks, macOS ARM64 Rosetta)
 
 | Harness & Model | Pass Rate | Timeouts / Excs | Total Cost | Wall Time |
 |---|---:|---:|---:|---:|

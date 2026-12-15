@@ -10,9 +10,29 @@ This document tracks Calliope CLI's empirical benchmark baselines, competitive t
 
 ---
 
-## 1. Current Verified Baselines (`v3.18.0` and `v3.18.1`)
+## 1. Current Verified Baselines (`v3.18.0`, `v3.18.1`, `v3.19.0` + Phase 2 Native x86_64)
 
-All Terminal-Bench 2.0 runs below were executed on macOS ARM64 running x86_64 Docker task containers under Rosetta emulation via [bench/harbor/](../bench/harbor/README.md).
+### Full 89-Task Native x86_64 Terminal-Bench 2.0 Matrix (`1bf1cba`, PRs `#629`-`#630`)
+
+Executed on a native x86_64 Linux Docker runner (`e2-standard-16`, 16 vCPU, 62 GiB RAM, `-n 6`) with zero infrastructure or setup failures across all 356 trials (4 models x 89 tasks):
+
+| Model | Effort / Build | Pass Rate (89 tasks) | Total Cost | Avg / Task | Cache Hit | Infra / Setup Errors | Exceptions (`passed despite exc`) |
+|---|---|---:|---:|---:|---:|---:|---|
+| **`google/gemini-3.1-pro-preview`** | default (`1bf1cba`) | **60 / 89 (67.4%)** (`60/88 = 68.2%` ex-env `/app`) | `$63.08` | `$0.71` | 75.0% | 0 (1 env `/app` error) | 8 `AgentTimeoutError` (4 passed), 1 `NonZeroAgentExitCodeError`, 1 `VerifierTimeoutError` |
+| **`openai/gpt-5.4`** | default `medium` (`1bf1cba`) | **55 / 89 (61.8%)** | **`$40.83`** | **`$0.46`** | **82.8%** | **0** | 10 `AgentTimeoutError` (3 passed), 1 `VerifierTimeoutError` |
+| **`anthropic/claude-opus-4-6`** | `medium` (`1bf1cba`) | **52 / 89 (58.4%)** | `$106.72` (`$89.28` ex-video outlier) | `$1.20` (`$1.01` ex-outlier) | 77.2% | **0** | 15 `AgentTimeoutError` (2 passed), 5 `NonZeroAgentExitCodeError`, 1 `VerifierTimeoutError` |
+| **`anthropic/claude-sonnet-4-6`** | `low` (`14f4fb3` + `#630` retry15) | **46 / 89 (51.7%)** | `$66.89` | `$0.75` | 79.3% | **0** | 25 `AgentTimeoutError` (3 passed), 1 `NonZeroAgentExitCodeError`, 1 `VerifierTimeoutError` |
+
+- **Cross-model union (89 tasks):** **71 / 89 (79.8%)** across the 3 flagships (`Gemini 3.1 Pro` + `GPT-5.4` + `Opus 4.6`), and **72 / 89 (80.9%)** across all 4 models.
+- **Unique flagship wins:** `gemini-3.1-pro-preview` (5: `dna-assembly`, `extract-moves-from-video`, `gcode-to-text`, `rstan-to-pystan`, `train-fasttext`); `openai/gpt-5.4` (4: `build-pov-ray`, `chess-best-move`, `dna-insert`, `model-extraction-relu-logits`); `anthropic/claude-opus-4-6` (2: `break-filter-js-from-html`, `configure-git-webserver`).
+- **Next general-purpose harness fixes surfaced by the 356 trajectories:**
+  1. Raise `DEFAULT_ANTHROPIC_STREAM_MAX_TOKENS` (`16384`) for adaptive-thinking models (`4` Opus 4.6 `reason: "length"` aborts: `circuit-fibsqrt`, `dna-assembly`, `feal-linear-cryptanalysis`, `regex-chess`).
+  2. Prune stale multimodal base64 image blocks in `src/runtime/tool-pruning.ts` and session recovery snapshots (`1` Opus 4.6 `16 MiB` snapshot crash on `video-processing`, plus `$17.44` / `6.94M` input-token blowup on `extract-moves-from-video`).
+  3. Stabilize mid-session live-discovery transport-limit fingerprint checks (`1` Gemini abort on `qemu-alpine-ssh`).
+
+### Earlier macOS ARM64 Rosetta Slices (`v3.18.0` to Phase 1)
+
+All earlier Terminal-Bench 2.0 slices below were executed on macOS ARM64 running x86_64 Docker task containers under Rosetta emulation via [bench/harbor/](../bench/harbor/README.md).
 
 ### Terminal-Bench 2.0 (`anthropic/claude-sonnet-4-6`)
 
@@ -47,12 +67,15 @@ All Terminal-Bench 2.0 runs below were executed on macOS ARM64 running x86_64 Do
 - `v3.18.1` (`2c16e13`): **12 / 12 (100.0%)**, 6 / 6 tasks consistent, 0 silent stalls (>=45s), `$1.15` total (`$0.095` avg/trial), 65.6% native file tools vs 34.5% shell.
 - **Phase 1 (`6a49de6`, PRs #621-#626):** **12 / 12 (100.0%)**, 6 / 6 tasks consistent, 0 zero-output timeouts, `$1.115` total (`$0.093` avg/trial), 62.1s avg latency, 61.8% native file tools vs 37.6% shell.
 
-### Shipped Phase 1 PRs (`#613`-`#618` Complete)
+### Shipped Phase 1 & Phase 2 PRs (`v3.19.0` + `1bf1cba`)
 
 - **#621 (closes `#613`, `#614`, `#616`):** Batched-watermark stale tool-output pruning (`src/runtime/tool-pruning.ts`), pre-completion auto-verification gate (`autoVerifyOnMutate`), adaptive reasoning effort escalation on `LOOP GUARD`, and end-to-end Harbor deadline pacing (`CALLIOPE_SOFT_DEADLINE_SEC` inferred from `task.toml` / `config.json`).
 - **#622 (closes `#615`):** Zero-dependency persistent `shell_session` tool (`start`, `write`, `read`, `kill`, `list`) with 256 KB rolling ring buffer, idle TTL, and detached process-group teardown across POSIX/Windows.
 - **#623 (closes `#618`):** Opt-in `--escalate-model` (`CALLIOPE_ESCALATE_MODEL`) for loop-guard/refusal escalation and `--verify-model` (`CALLIOPE_VERIFY_MODEL`) for 1-shot independent read-only pre-completion verification (strictly OFF by default).
 - **#626 (closes `#617`):** Google GenAI multimodal tool-result images (`functionResponse.parts` on Gemini 3+, sibling `inlineData` on Gemini 2.x), recursive nested schema type normalization, `thinkingLevel`/`thinkingBudget`/`disableThinking` parity, shared stream idle timeout (`iterateWithIdleTimeout`), Gemini 2.5/3.x pricing and `vendor/` OpenRouter prefix pricing, OpenRouter `stream_options.include_usage` + `cached_tokens` + `reasoning`, headless cache-token telemetry, and Harbor `google/<model>` prefix + `n_cache_tokens` support.
+- **#628 (`v3.19.0`, `a23a1aa`):** Released `@calliopelabs/cli@3.19.0` to npm and GitHub Releases with all Phase 1 upgrades.
+- **#629 (`14f4fb3`):** Zero-dependency Linux cgroup v2/v1 CPU & memory limit detection (`src/runtime/container-limits.ts`) injected into `CALLIOPE_CONTAINER=1` prompt so agents size builds to container cgroups instead of host `-j$(nproc)`, eliminating kernel OOM kills.
+- **#630 (`1bf1cba`):** Soft-deadline-aware `shell` `timeout_ms` cap (`src/runtime/turn.ts`), explicit chunking recovery + `disableThinking` on repeated `length` continuations, and EOL Debian (`bullseye`) `archive.debian.org` fallback in Harbor `agent.py:install()`.
 
 ### Shipped Harness PRs (`v3.18.0` and `v3.18.1`)
 
@@ -140,17 +163,15 @@ All 6 Phase 1 upgrades (`#613`-`#618`) are merged on `main` (`6a49de6`) with 12/
 
 ---
 
-## 4. Phase 2: Native x86_64 Validation & Full-Suite Runs (#619)
+## 4. Phase 2: Native x86_64 Validation & Full-Suite Runs (#619, In Progress)
 
-Three of Sonnet 4.6's 8 failures in the 20-task sweep (`caffe-cifar-10`, `compile-compcert`, plus `crack-7z-hash` hitting 900s right after solving) were macOS ARM64 Rosetta x86_64 CPU emulation bottlenecks, not harness bugs.
-
-1. **Provision a native x86_64 Linux Docker runner** (clean x86_64 Linux host or dedicated Astrolift x86_64 DinD box) so x86_64 Harbor containers run at native CPU speed with `-n 8` to `-n 16` concurrency (dropping a 20-task sweep from ~2.5h to ~20-25m and making full 89-task runs practical in ~1.5-2h).
-2. **Run full benchmark suites before any public claim:**
-   - **Terminal-Bench 2.0 (all 89 tasks)** on `claude-sonnet-4-6`, `claude-opus-4-6` / `4.7`, `openai/gpt-5.4` / `5.5`, and `google/gemini-*`, alongside head-to-head `terminus-2` / `claude-code` / `opencode` runs on identical hardware.
-   - **Terminal-Bench 4.x** (active hardened frontier suite) on top Anthropic + OpenAI models.
-   - **Harness-Bench (`harness-bench.ai`)** across the multi-model matrix, targeting **>66.3** overall native harness score (beating OpenCode) and leading multimodal score.
-3. **Iterate on failure trajectories** until remaining failures are purely model-capability ceiling (0 harness crashes, 0 false timeouts, 0 adapter quirks).
-4. **Add a scheduled CI eval gate** running `bench/agent-eval.mjs` on `main` (nightly or pre-release) so regressions like dropped `disableThinking` or broken streaming retries are caught automatically before tagging.
+1. **Done (`1bf1cba`, PRs `#629`-`#630`):** Provisioned an ephemeral native x86_64 Linux Docker runner (`e2-standard-16`), eliminated cgroup OOM kills and EOL Debian setup 404s, and completed **full 89-task Terminal-Bench 2.0 sweeps across 4 frontier models (356 trials, 0 infra/setup errors):** `google/gemini-3.1-pro-preview` **60/89 (67.4%, `$0.71`/task)**, `openai/gpt-5.4` **55/89 (61.8%, `$0.46`/task, 82.8% cache hit)**, `anthropic/claude-opus-4-6` (`medium`) **52/89 (58.4%, `$1.20`/task)**, and `anthropic/claude-sonnet-4-6` (`low`) **46/89 (51.7%, `$0.75`/task)**; 3-flagship union **71/89 (79.8%)**, 4-model union **72/89 (80.9%)**.
+2. **Next (Phase 2.2, pre-release fixes surfaced by the 356 trajectories):**
+   - Raise Anthropic's `16,384` default stream cap for adaptive-thinking models (recovers 4 Opus 4.6 `reason: "length"` aborts).
+   - Prune stale multimodal base64 image blocks in `src/runtime/tool-pruning.ts` and session recovery snapshots (fixes `16 MiB` snapshot crash on `video-processing` and `$17.44` image-replay outlier on `extract-moves-from-video`).
+   - Stabilize mid-session live-discovery transport-limit fingerprint checks (fixes Gemini `qemu-alpine-ssh` abort).
+   - Tighten verification on cheap early-exit failures and validate `openai/gpt-5.4` (`high`) + `anthropic/claude-opus-4-6` (raised output cap) + OpenRouter open-weights + Terminal-Bench 4.x / Harness-Bench.
+3. **Add a scheduled CI eval gate** running `bench/agent-eval.mjs` on `main` (nightly or pre-release) so regressions are caught automatically before tagging.
 
 ---
 
