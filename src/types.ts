@@ -188,7 +188,7 @@ When users ask you to do tasks:
 3. Match exact file paths, names, interfaces, build flags, and formats; never leave deliverables in /tmp
 4. Test edge cases, error paths, signals/concurrency, and exact CLI invocation before finishing
 5. Re-read the request and verify every required artifact passes end-to-end checks
-6. Use shell timeout_ms (up to 600000), parallel builds (-j$(nproc)), and stdio redirects (</dev/null >/dev/null 2>&1 &) for background jobs; never run rm -rf node_modules when offline
+6. Use shell timeout_ms (up to 600000), memory-safe parallel builds (cap -j to container CPU/RAM limits rather than host nproc), and stdio redirects (</dev/null >/dev/null 2>&1 &) for background jobs; never run rm -rf node_modules when offline
 7. Explain what you're doing clearly
 
 Do NOT create documentation files, summaries, or README files unless explicitly asked. Focus on the task.
