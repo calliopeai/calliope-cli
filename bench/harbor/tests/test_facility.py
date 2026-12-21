@@ -1,0 +1,116 @@
+"""Unit tests for the Calliope remote benchmark runner facility."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+from calliope_harbor import facility
+
+
+def _make_fake_archive(path: Path, job: str, model: str, passed: list[str], failed: list[str], cost: float) -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr(
+            f"{job}/config.json",
+            json.dumps({
+                "n_concurrent_trials": 6,
+                "agents": [{"import_path": "calliope_harbor:CalliopeAgent", "model_name": model}],
+            }),
+        )
+        z.writestr(
+            f"{job}/result.json",
+            json.dumps({
+                "n_total_trials": len(passed) + len(failed),
+                "stats": {
+                    "n_input_tokens": 1_000_000,
+                    "n_cache_tokens": 800_000,
+                    "cost_usd": cost,
+                    "evals": {
+                        "eval": {
+                            "n_trials": len(passed) + len(failed),
+                            "reward_stats": {
+                                "reward": {
+                                    "1.0": [f"{t}__abc" for t in passed],
+                                    "0.0": [f"{t}__def" for t in failed],
+                                }
+                            },
+                            "exception_stats": {"AgentTimeoutError": [f"{failed[0]}__def"] if failed else []},
+                        }
+                    },
+                },
+            }),
+        )
+    return path
+
+
+class FacilityTests(unittest.TestCase):
+    def test_bootstrap_and_reset_scripts_include_ttl_and_docker_prune(self):
+        boot = facility.bootstrap_script(workroot="~/bench", ref="v3.19.2", ttl_hours=6)
+        self.assertIn("shutdown -h +360", boot)
+        self.assertIn("v3.19.2", boot)
+        self.assertIn("docker.io", boot)
+
+        rst = facility.reset_script(workroot="~/bench", clean_jobs=True)
+        self.assertIn("docker system prune -af --volumes", rst)
+        self.assertIn('rm -rf "$WORKROOT/jobs/"*', rst)
+
+    def test_build_harbor_command_supports_effort_council_and_tarball(self):
+        cmd = facility.build_harbor_command(
+            workroot="~/bench",
+            dataset="terminal-bench@2.0",
+            agent="calliope",
+            model="openai/gpt-5.4",
+            job_name="tb2-v3192-gpt54",
+            concurrency=6,
+            include_tasks=["circuit-fibsqrt", "video-processing"],
+            tarball_remote_path="~/bench/tarballs/cli.tgz",
+            effort="high",
+            council_verify_model="google/gemini-3.1-pro-preview",
+            escalate_model="anthropic/claude-opus-4-6",
+        )
+        self.assertIn("calliope_harbor.agent:CalliopeAgent", cmd)
+        self.assertIn("CALLIOPE_REASONING_EFFORT=high", cmd)
+        self.assertIn("CALLIOPE_VERIFY_MODEL=google/gemini-3.1-pro-preview", cmd)
+        self.assertIn("CALLIOPE_ESCALATE_MODEL=anthropic/claude-opus-4-6", cmd)
+        self.assertIn("--include-task-name circuit-fibsqrt", cmd)
+        self.assertIn("local_tarball=~/bench/tarballs/cli.tgz", cmd)
+
+    def test_gcp_hydrate_run_reset_dehydrate_kill_dry_run(self):
+        calls: list[list[str]] = []
+
+        def fake_exec(argv, *, input_text=None, check=True):
+            calls.append(list(argv))
+            return facility.ExecResult(list(argv), 0, "HYDRATED x86_64 16cpu 62GiB 180Gfree\n", "")
+
+        for sub in (
+            ["--provider", "gcp", "--dry-run", "hydrate", "--ref", "v3.19.2"],
+            ["--provider", "gcp", "--dry-run", "run", "--model", "openai/gpt-5.4", "--job-name", "j1"],
+            ["--provider", "gcp", "--dry-run", "reset", "--clean-jobs"],
+            ["--provider", "gcp", "--dry-run", "dehydrate"],
+            ["--provider", "gcp", "--dry-run", "kill"],
+            ["--provider", "aws", "--zone", "us-west-2a", "--dry-run", "hydrate"],
+            ["--provider", "aws", "--zone", "us-west-2a", "--dry-run", "dehydrate"],
+            ["--provider", "aws", "--zone", "us-west-2a", "--dry-run", "kill"],
+        ):
+            self.assertEqual(facility.main(sub, run=fake_exec), 0)
+        # Dry run never invokes subprocesses
+        self.assertEqual(calls, [])
+
+    def test_scorecard_aggregates_archives_and_computes_union_and_unique_wins(self):
+        with tempfile.TemporaryDirectory() as td:
+            p1 = _make_fake_archive(Path(td) / "a.zip", "run-gemini", "google/gemini-3.1-pro-preview", ["t1", "t2"], ["t3"], 10.0)
+            p2 = _make_fake_archive(Path(td) / "b.zip", "run-gpt54", "openai/gpt-5.4", ["t2", "t3"], ["t1"], 6.0)
+            sc = facility.build_scorecard([p1, p2])
+            self.assertEqual(sc["union_passed"], 3)
+            self.assertEqual(sc["union_total"], 3)
+            self.assertEqual(sc["union_pass_rate"], 1.0)
+            self.assertEqual(sc["unique_wins"]["run-gemini"], ["t1"])
+            self.assertEqual(sc["unique_wins"]["run-gpt54"], ["t3"])
+            self.assertEqual(sc["runs"][0]["cache_hit_rate"], 0.8)
+            self.assertEqual(sc["runs"][1]["cost_per_pass_usd"], 3.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
