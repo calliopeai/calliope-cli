@@ -7,6 +7,13 @@
 - Paint the interface with the Calliope AI Workbench brand from the design system's terminal token mapping instead of hand-picked ANSI colours, at the terminal's colour depth (truecolor, 256 or 16). `NO_COLOR` and a piped stdout now turn colour off, `FORCE_COLOR` overrides the detection, and `CALLIOPE_THEME=dark|light|no-color` overrides the stored theme for a run.
 - Headless runs no longer end as successful when a turn is cut off by the output limit or the model replies with nothing. They discard truncated tool calls, ask the model to continue (up to 3 times in a row, reported as `status` events with `continuing: true`), and exit 4 with an `error` if it still fails. Iteration, cost and time limits still apply (#470).
 
+## 3.19.2: Phase 2.2 adaptive stream cap, image pruning, discovery freshness, and adversarial verification
+
+- Raise default Anthropic streaming `max_tokens` from `16,384` to `32,768` for adaptive-thinking models (`src/providers/anthropic.ts`), recovering Opus 4.6 `reason: length` aborts where thinking and output share `max_tokens` (#633).
+- Independently cap retained inline base64 images in tool history (`keepRecentImages = 2` in `src/runtime/tool-pruning.ts`) and compact inline base64 images out of recovery snapshots when they would exceed the 16 MiB snapshot cap (`src/sessions/snapshot.ts`), preventing multimodal snapshot crashes and slashing image replay cost (#633).
+- Reduce live model-discovery cache TTL from 5m to 3m (`src/model-detection.ts`) and refresh live routes at 180s (`src/runtime/turn.ts`), guaranteeing a >=2m safety window before the 5m reviewed-transport authority limit (#633).
+- Upgrade the one-shot pre-completion verification gate (`[Verification Check]`) to enforce line-by-line spec and edge-case/performance verification, and add a one-shot `[MID-RUN CHECKPOINT]` at 50% wall-clock with adaptive effort escalation for runs >=120s (#634).
+
 ## 3.19.1: Container cgroup build sizing, soft-deadline shell caps, and Phase 2 x86_64 benchmarks
 
 - Detect Linux cgroup v2/v1 container CPU and memory quotas (`src/runtime/container-limits.ts`) and inject exact effective build parallelism guidance into `CALLIOPE_CONTAINER=1` sessions (replacing host `-j$(nproc)` in `BASE_PROMPT`), eliminating kernel `CONSTRAINT_MEMCG` OOM kills on parallel C++/OCaml/Coq builds inside resource-capped containers (#629).
