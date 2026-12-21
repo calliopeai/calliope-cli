@@ -348,6 +348,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   const MAX_MODEL_ESCALATIONS = 3;
   let autoVerifyUsed = false;
   let councilVerifyUsed = false;
+  let midRunPivotUsed = false;
   const mutatedPathsSinceCheck = new Set<string>();
   const allMutatedPaths = new Set<string>();
   const MUTATING_FILE_TOOLS = new Set(['write_file', 'edit_file']);
@@ -410,6 +411,22 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     if (supported.includes('high')) return 'high';
     if (supported.includes('medium')) return 'medium';
     return undefined;
+  };
+  const computeMidRunPivotNotice = (): string | undefined => {
+    if (!options.softBudgetWarning || midRunPivotUsed || activeWrapUpNotice) return undefined;
+    const clock = options.softClock ?? options.runtimeClock;
+    if (!clock || clock.deadline === null) return undefined;
+    const totalMs = clock.deadline - clock.startedAt;
+    if (totalMs < 120_000) return undefined;
+    const remainingMs = clock.deadline - Date.now();
+    const elapsedMs = totalMs - remainingMs;
+    const wrapThresholdMs = Math.min(180_000, Math.max(20_000, totalMs * 0.15));
+    if (elapsedMs < totalMs * 0.5 || remainingMs <= wrapThresholdMs) return undefined;
+    midRunPivotUsed = true;
+    if (options.adaptiveEffort && options.reasoningEffort === undefined) {
+      escalateEffortOnce = true;
+    }
+    return `[MID-RUN CHECKPOINT: ~${Math.round(remainingMs / 1000)}s remaining (~50% of time budget used). Pause briefly to verify your approach is converging: if a build, algorithm, or debug path is stalling, pivot to a simpler/faster strategy now and verify incrementally against the task spec.]`;
   };
   const computeSoftBudgetNotice = (): string | undefined => {
     if (!options.softBudgetWarning) return undefined;
@@ -991,8 +1008,13 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
             await hostCallback('onWarning', () => options.onWarning?.(freshWrapUp));
           }
         }
+        const midRunPivot = computeMidRunPivotNotice();
         const ephemeralNotices: Message[] = [];
         if (activeWrapUpNotice) ephemeralNotices.push({ role: 'system', content: activeWrapUpNotice });
+        else if (midRunPivot) {
+          await hostCallback('onWarning', () => options.onWarning?.(midRunPivot));
+          ephemeralNotices.push({ role: 'system', content: midRunPivot });
+        }
         if (pendingLoopGuardNotice) {
           const loopMsg = pendingLoopGuardNotice;
           pendingLoopGuardNotice = undefined;
@@ -1146,7 +1168,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
               await hostCallback('onWarning', () => options.onWarning?.(nudge));
               messages.current.push({
                 role: 'user',
-                content: `[Verification Check] You modified ${files} without running a passing build or test verification command after your last edit. Run the relevant build or test command now (e.g. pytest, npm test, make, or executing your script/binary) and confirm non-empty passing output before giving your final response.`,
+                content: `[Verification Check] You modified ${files} without running a passing build or test verification command after your last edit. Before giving your final response:\n1. Re-read the original task requirements line-by-line (exact file paths, CLI flags, output formats, exit codes, and any performance/runtime constraints).\n2. Run a concrete end-to-end and edge-case verification command (e.g. pytest, npm test, make, or executing your script/binary on realistic & boundary inputs — not just a syntax check) and confirm non-empty passing output.\n3. Fix any discrepancy before finalizing.`,
               });
               await checkpoint('active');
               await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
