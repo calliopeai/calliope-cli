@@ -37,15 +37,45 @@ export function readConversation(dir: string, sessionId: string): ConversationSt
   } catch { throw invalid(); }
 }
 
+function stripInlineImageBlocks(messages: Message[]): { messages: Message[]; stripped: boolean } {
+  let stripped = false;
+  const compacted = messages.map(msg => {
+    if (!Array.isArray(msg.content)) return msg;
+    let msgChanged = false;
+    const nextContent = msg.content.map(block => {
+      if (block.type === 'image') {
+        msgChanged = true;
+        stripped = true;
+        return { type: 'text' as const, text: `[pruned image attachment (${block.mediaType}) from recovery snapshot; re-read file if needed]` };
+      }
+      return block;
+    });
+    return msgChanged ? { ...msg, content: nextContent } : msg;
+  });
+  return { messages: stripped ? compacted : messages, stripped };
+}
+
 export function writeConversation(dir: string, sessionId: string, messages: Message[], options: {
   expectedRevision: string | null; status: RecoveryStatus; cap?: number; signal?: AbortSignal; droppedMessages?: number; progress?: TurnProgress; runtimeState?: TurnRuntimeState;
 }): ConversationSnapshot {
   throwIfCancelled(options.signal);
   assertSessionDirectory(dir);
   const identity = fs.statSync(dir);
-  validateMessages(messages);
+  let inputMessages = messages;
+  try {
+    validateMessages(inputMessages);
+  } catch (error) {
+    if (error instanceof SessionRecoveryError && error.message.includes('16 MiB')) {
+      const compacted = stripInlineImageBlocks(inputMessages);
+      if (!compacted.stripped) throw error;
+      inputMessages = compacted.messages;
+      validateMessages(inputMessages);
+    } else {
+      throw error;
+    }
+  }
   if (!statuses.includes(options.status) || options.droppedMessages !== undefined && (!Number.isSafeInteger(options.droppedMessages) || options.droppedMessages < 0)) throw invalid();
-  const retained = retainMessages(messages, options.cap ?? 1000);
+  const retained = retainMessages(inputMessages, options.cap ?? 1000);
   const lock = join(dir, 'messages.lock'), temp = join(dir, `.messages-${randomUUID()}.tmp`);
   let lockFd: number;
   try { lockFd = fs.openSync(lock, 'wx', 0o600); }
@@ -61,11 +91,33 @@ export function writeConversation(dir: string, sessionId: string, messages: Mess
     if (runtimeState && !previous.runtimeState && previous.revision !== null) throw invalid();
     assertTurnRuntimeState(previous.runtimeState, runtimeState);
     assertRuntimeProgress(runtimeState, progress);
-    const body = { version: 1 as const, sessionId, revision: randomUUID(), updatedAt: new Date().toISOString(),
-      status: options.status, droppedMessages: (options.droppedMessages ?? 0) + messages.length - retained.length, messages: retained,
+    let snapshotMessages = retained;
+    let body = { version: 1 as const, sessionId, revision: randomUUID(), updatedAt: new Date().toISOString(),
+      status: options.status, droppedMessages: (options.droppedMessages ?? 0) + messages.length - retained.length, messages: snapshotMessages,
       ...(progress ? { progress: structuredClone(progress) } : {}),
       ...(runtimeState ? { runtimeState: structuredClone(runtimeState) } : {}) };
-    const serialized = JSON.stringify(body);
+    let serialized = JSON.stringify(body);
+    if (Buffer.byteLength(serialized) + 512 > MAX_SNAPSHOT_BYTES) {
+      let stripped = false;
+      const compacted = snapshotMessages.map(msg => {
+        if (!Array.isArray(msg.content)) return msg;
+        let msgChanged = false;
+        const nextContent = msg.content.map(block => {
+          if (block.type === 'image') {
+            msgChanged = true;
+            stripped = true;
+            return { type: 'text' as const, text: `[pruned image attachment (${block.mediaType}) from recovery snapshot; re-read file if needed]` };
+          }
+          return block;
+        });
+        return msgChanged ? { ...msg, content: nextContent } : msg;
+      });
+      if (stripped) {
+        snapshotMessages = compacted;
+        body = { ...body, messages: snapshotMessages };
+        serialized = JSON.stringify(body);
+      }
+    }
     const parsedBody = JSON.parse(serialized) as typeof body;
     let snapshot = { ...parsedBody, checksum: hash(serialized) } as ConversationSnapshot;
     if (Buffer.byteLength(serialized) + 512 > MAX_SNAPSHOT_BYTES) throw new SessionRecoveryError('invalid', 'snapshot exceeds 16 MiB; compact the conversation or start /new.');

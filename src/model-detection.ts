@@ -190,7 +190,7 @@ function isCompatibleModel(modelId: string, provider: string): boolean {
 
 // Model cache to avoid repeated API calls
 const modelCache = new Map<LLMProvider, { models: ModelInfo[]; timestamp: number; target: string }>();
-const CACHE_DURATION = 5 * 60 * 1000; // 5 minutes
+const CACHE_DURATION = 3 * 60 * 1000; // 3 minutes (leaves a >=2m safety window before the 5m billing discovery expiry)
 const previousDiscovery = new Map<LLMProvider, { models: ModelInfo[]; target: string }>();
 
 /** Stale negative capability evidence still blocks an unverified fallback. */

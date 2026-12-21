@@ -16,6 +16,8 @@ type ContentBlock = Extract<Message['content'], readonly unknown[]>[number];
 export interface ToolPruningOptions {
   /** Number of most-recent tool messages to keep verbatim (default: 8). */
   keepRecentTools?: number;
+  /** Maximum number of most-recent inline image blocks in tool messages to keep verbatim (default: 2). */
+  keepRecentImages?: number;
   /** Prune older eligible tool messages in batches of this size for cache stability (default: 6). */
   batchStride?: number;
   /** Minimum character length for a text tool result to be pruned (default: 1500). */
@@ -31,6 +33,7 @@ export interface ToolPruningResult {
 }
 
 const DEFAULT_KEEP_RECENT = 8;
+const DEFAULT_KEEP_RECENT_IMAGES = 2;
 const DEFAULT_BATCH_STRIDE = 6;
 const DEFAULT_MIN_CHARS = 1500;
 const DEFAULT_KEEP_EDGE_LINES = 4;
@@ -120,6 +123,7 @@ export function pruneStaleToolOutputs(
   }
 
   const keepRecent = Math.max(1, opts.keepRecentTools ?? DEFAULT_KEEP_RECENT);
+  const keepRecentImages = Math.max(0, opts.keepRecentImages ?? DEFAULT_KEEP_RECENT_IMAGES);
   const batchStride = Math.max(1, opts.batchStride ?? DEFAULT_BATCH_STRIDE);
   const minChars = Math.max(256, opts.minCharsToPrune ?? DEFAULT_MIN_CHARS);
   const keepEdgeLines = Math.max(1, opts.keepEdgeLines ?? DEFAULT_KEEP_EDGE_LINES);
@@ -133,11 +137,7 @@ export function pruneStaleToolOutputs(
   // Watermark rounding: only advance the pruning cutoff in batchStride steps
   // so the prompt prefix stays byte-identical between batches (prompt-cache friendly).
   const pruneLimit = Math.floor(eligibleCount / batchStride) * batchStride;
-  if (pruneLimit <= 0) {
-    return { messages, prunedCount: 0, savedChars: 0 };
-  }
-
-  const indicesToPrune = new Set(toolIndices.slice(0, pruneLimit));
+  const indicesToPrune = new Set(pruneLimit > 0 ? toolIndices.slice(0, pruneLimit) : []);
   let prunedCount = 0;
   let savedChars = 0;
   let copied: Message[] | null = null;
@@ -150,6 +150,40 @@ export function pruneStaleToolOutputs(
       copied[idx] = { ...msg, content: res.content };
       prunedCount++;
       savedChars += res.savedChars;
+    }
+  }
+
+  // Independently cap inline base64 images retained across recent tool messages
+  // so multimodal tasks (e.g. reading many video frames) do not replay megabytes
+  // of stale base64 images on every turn.
+  const working = copied ?? messages;
+  let seenImages = 0;
+  for (let i = toolIndices.length - 1; i >= 0; i--) {
+    const idx = toolIndices[i]!;
+    const msg = working[idx]!;
+    if (!Array.isArray(msg.content)) continue;
+    let msgChanged = false;
+    let msgSaved = 0;
+    const nextBlocks: ContentBlock[] = new Array(msg.content.length);
+    for (let b = msg.content.length - 1; b >= 0; b--) {
+      const block = msg.content[b]!;
+      if (block.type === 'image') {
+        seenImages++;
+        if (seenImages > keepRecentImages) {
+          msgChanged = true;
+          const notice = `[pruned prior image attachment (${block.mediaType}); re-read file if visual inspection is needed]`;
+          msgSaved += Math.max(0, (block.data?.length ?? 0) - notice.length);
+          nextBlocks[b] = { type: 'text', text: notice };
+          continue;
+        }
+      }
+      nextBlocks[b] = block;
+    }
+    if (msgChanged) {
+      if (!copied) copied = messages.slice();
+      copied[idx] = { ...msg, content: nextBlocks };
+      if (!indicesToPrune.has(idx)) prunedCount++;
+      savedChars += msgSaved;
     }
   }
 
