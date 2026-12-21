@@ -934,7 +934,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         currentRequest = { ...currentRequest, messages: messages.current, tools: availableTools() };
         const discoveredAt = Date.parse(currentRequest.route?.discoveredAt ?? '');
         if (currentRequest.route?.evidence === 'live' && (!Number.isFinite(discoveredAt) ||
-            discoveredAt > Date.now() + 1000 || Date.now() - discoveredAt > 300000))
+            discoveredAt > Date.now() + 1000 || Date.now() - discoveredAt > 180000))
           currentRequest = await resolveRoute(currentRequest);
         const compressed = options.disableCompression || continuingIteration && recovered?.runtimeState.execution.phase === 'context_recorded' ? {
           compressed:false, method:'none' as const, messages:messages.current,
