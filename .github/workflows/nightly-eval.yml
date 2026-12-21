@@ -1,0 +1,49 @@
+name: Nightly Agent Eval
+
+on:
+  schedule:
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Model ID to benchmark'
+        required: false
+        default: 'claude-sonnet-4-6'
+      runs:
+        description: 'Runs per task'
+        required: false
+        default: '2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-agent-eval
+  cancel-in-progress: false
+
+jobs:
+  agent-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      HAS_ANTHROPIC_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Skip when ANTHROPIC_API_KEY is not configured
+        if: env.HAS_ANTHROPIC_KEY != 'true'
+        run: echo "ANTHROPIC_API_KEY secret not configured; skipping live agent-eval."
+      - uses: actions/setup-node@v6
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install and build
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        run: npm ci && npm run build
+      - name: Run repeatable agent consistency suite
+        if: env.HAS_ANTHROPIC_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_MODEL: ${{ inputs.model || 'claude-sonnet-4-6' }}
+          EVAL_RUNS: ${{ inputs.runs || '2' }}
+        run: node bench/agent-eval.mjs --model "$EVAL_MODEL" --runs "$EVAL_RUNS" --concurrency 2
