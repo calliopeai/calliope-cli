@@ -103,7 +103,7 @@
     "@aws-sdk/credential-provider-node": "3.972.100",
     "@calliopelabs/ui": "^0.27.0",
     "@google/genai": "^3.2.0",
-    "@inquirer/prompts": "^8.5.2",
+    "@inquirer/prompts": "^10.0.1",
     "conf": "16.0.0",
     "ink": "8.0.0",
     "jose": "6.2.19",
