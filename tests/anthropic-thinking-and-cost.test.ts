@@ -179,7 +179,7 @@ describe('Anthropic thinking preservation, defaults, and cache-discounted cost',
     ]);
   });
 
-  it('caps default streaming max_tokens to 16384 when model reports 128000 and defaults adaptive effort when discovered', async () => {
+  it('caps default streaming max_tokens to 32768 for adaptive-thinking models and defaults adaptive effort when discovered', async () => {
     mockGetDiscoveredModels.mockReturnValue([
       {
         id: 'claude-sonnet-4-6',
@@ -194,14 +194,14 @@ describe('Anthropic thinking preservation, defaults, and cache-discounted cost',
     ];
 
     await chatAnthropic([{ role: 'user', content: 'hi' }], sampleTools, 'claude-sonnet-4-6', () => {});
-    expect(lastStreamParams?.max_tokens).toBe(16384);
+    expect(lastStreamParams?.max_tokens).toBe(32768);
     expect(lastStreamParams?.output_config).toEqual({ effort: 'low' });
 
     // Respects env override to disable default effort and adjust max_tokens
     process.env.CALLIOPE_ANTHROPIC_DEFAULT_EFFORT = 'off';
-    process.env.CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS = '32768';
+    process.env.CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS = '65536';
     await chatAnthropic([{ role: 'user', content: 'hi' }], sampleTools, 'claude-sonnet-4-6', () => {});
-    expect(lastStreamParams?.max_tokens).toBe(32768);
+    expect(lastStreamParams?.max_tokens).toBe(65536);
     expect(lastStreamParams?.output_config).toBeUndefined();
   });
 

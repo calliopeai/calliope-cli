@@ -70,10 +70,14 @@ export function assertAnthropicEffort(model:string,effort:AdapterLimits['reasoni
 }
 
 const DEFAULT_ANTHROPIC_STREAM_MAX_TOKENS = 16384;
+const DEFAULT_ANTHROPIC_ADAPTIVE_STREAM_MAX_TOKENS = 32768;
 
-function resolveAnthropicStreamMaxCap(): number {
+function resolveAnthropicStreamMaxCap(model: string): number {
   const raw = Number(process.env.CALLIOPE_ANTHROPIC_MAX_OUTPUT_TOKENS);
-  return Number.isSafeInteger(raw) && raw >= 1024 ? raw : DEFAULT_ANTHROPIC_STREAM_MAX_TOKENS;
+  if (Number.isSafeInteger(raw) && raw >= 1024) return raw;
+  return supportsAdaptiveThinking(model)
+    ? DEFAULT_ANTHROPIC_ADAPTIVE_STREAM_MAX_TOKENS
+    : DEFAULT_ANTHROPIC_STREAM_MAX_TOKENS;
 }
 
 function resolveDefaultAnthropicEffort(model: string, limits?: AdapterLimits): AdapterLimits['reasoningEffort'] {
@@ -231,7 +235,7 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
   // do not spend 15-30+ minutes thinking on a single turn when no explicit cap was requested.
   const effectiveMaxOutput = limits?.maxOutputTokens !== undefined
     ? limits.maxOutputTokens
-    : (streaming ? resolveAnthropicStreamMaxCap() : undefined);
+    : (streaming ? resolveAnthropicStreamMaxCap(model) : undefined);
   const dynamicMaxTokens = calculateMaxTokens('anthropic', model, messages, tools, effectiveMaxOutput, streaming);
   debugLog(`Anthropic request: model=${model}, max_tokens=${dynamicMaxTokens}${effort ? `, effort=${effort}` : ''}`);
 
