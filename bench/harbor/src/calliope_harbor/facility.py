@@ -495,6 +495,40 @@ def build_scorecard(zip_paths: Sequence[Path]) -> dict[str, Any]:
     }
 
 
+def format_scorecard_markdown(scorecard: dict[str, Any]) -> str:
+    """Render a scorecard dict as a GitHub-flavored Markdown leaderboard table."""
+    lines = [
+        "| Job | Model | Agent | Pass Rate | Cost | $/Pass | Cache Hit | Timeouts/Crashes |",
+        "|---|---|---|---:|---:|---:|---:|---|",
+    ]
+    for r in scorecard.get("runs") or []:
+        pct = f"{100.0 * float(r.get('pass_rate') or 0.0):.2f}%"
+        passed_str = f"**{r.get('passed', 0)}/{r.get('total', 0)} ({pct})**"
+        cost_str = f"${float(r.get('cost_usd') or 0.0):.2f}"
+        cpp = r.get("cost_per_pass_usd")
+        cpp_str = f"${float(cpp):.2f}" if cpp is not None else "—"
+        cache_str = f"{100.0 * float(r.get('cache_hit_rate') or 0.0):.1f}%"
+        exc = r.get("exceptions") or {}
+        exc_str = ", ".join(f"{k}:{v}" for k, v in sorted(exc.items())) if exc else "0"
+        lines.append(
+            f"| `{r.get('job', '')}` | `{r.get('model') or ''}` | `{r.get('agent') or ''}` | "
+            f"{passed_str} | {cost_str} | {cpp_str} | {cache_str} | {exc_str} |"
+        )
+    up = scorecard.get("union_passed", 0)
+    ut = scorecard.get("union_total", 0)
+    ur = 100.0 * float(scorecard.get("union_pass_rate") or 0.0)
+    lines.append("")
+    lines.append(f"**Cross-Model Union:** **{up} / {ut} ({ur:.2f}%)**")
+    unique = scorecard.get("unique_wins") or {}
+    if any(unique.values()):
+        lines.append("")
+        lines.append("**Unique Wins:**")
+        for job, tasks in unique.items():
+            if tasks:
+                lines.append(f"- `{job}` ({len(tasks)}): " + ", ".join(f"`{t}`" for t in tasks))
+    return "\n".join(lines)
+
+
 def collect_secret_env(env: dict[str, str] | None = None) -> str:
     source = os.environ if env is None else env
     lines = [f"{k}={shlex.quote(source[k])}" for k in ALLOWED_SECRET_VARS if source.get(k)]
@@ -620,6 +654,53 @@ def cmd_kill(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = defaul
     return {"format": FORMAT, "command": "kill", "provider": cfg.provider, "runner": cfg.name, **out}
 
 
+def cmd_matrix(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = default_exec) -> dict[str, Any]:
+    """Execute a JSON matrix of Harbor runs sequentially with optional export and reset between runs."""
+    specs = json.loads(Path(args.matrix_file).read_text(encoding="utf-8"))
+    if not isinstance(specs, list) or not specs:
+        raise ValueError("Matrix JSON must be a non-empty list of run specs")
+    results: list[dict[str, Any]] = []
+    exported_archives: list[Path] = []
+    for idx, spec in enumerate(specs):
+        if not isinstance(spec, dict) or not spec.get("model") or not spec.get("job_name"):
+            raise ValueError(f"Matrix entry #{idx} requires 'model' and 'job_name'")
+        run_ns = argparse.Namespace(
+            dataset=spec.get("dataset", "terminal-bench@2.0"),
+            agent=spec.get("agent", "calliope"),
+            model=spec["model"],
+            job_name=spec["job_name"],
+            concurrency=int(spec.get("concurrency", 6)),
+            limit=spec.get("limit"),
+            include_task=spec.get("include_tasks") or [],
+            remote_tarball=spec.get("remote_tarball"),
+            effort=spec.get("effort"),
+            verify_model=spec.get("verify_model"),
+            escalate_model=spec.get("escalate_model"),
+            keep_warm=True,
+            dry_run=args.dry_run,
+        )
+        run_out = cmd_run(run_ns, cfg, run=run)
+        exp_ns = argparse.Namespace(job_name=spec["job_name"], out_dir=args.out_dir, dry_run=args.dry_run)
+        exp_out = cmd_export(exp_ns, cfg, run=run)
+        archive = Path(exp_out["local_archive"])
+        if archive.is_file():
+            exported_archives.append(archive)
+        reset_out = None
+        if args.reset_between and idx < len(specs) - 1:
+            rst_ns = argparse.Namespace(clean_jobs=bool(args.clean_jobs), dry_run=args.dry_run)
+            reset_out = cmd_reset(rst_ns, cfg, run=run)
+        results.append({"run": run_out, "export": exp_out, "reset": reset_out})
+    scorecard = build_scorecard(exported_archives) if exported_archives else None
+    return {
+        "format": FORMAT,
+        "command": "matrix",
+        "dry_run": bool(args.dry_run),
+        "count": len(results),
+        "results": results,
+        "scorecard": scorecard,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Calliope CLI remote benchmark facility (GCP & AWS)")
     p.add_argument("--provider", choices=("gcp", "aws"), default="gcp")
@@ -671,6 +752,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     sc = sub.add_parser("scorecard", help="Compare one or more exported Harbor .zip archives locally")
     sc.add_argument("archives", nargs="+")
+    sc.add_argument("--markdown", action="store_true", help="Render a GitHub-flavored Markdown leaderboard table")
+
+    mx = sub.add_parser("matrix", help="Run a JSON matrix of benchmark sweeps sequentially on the hydrated runner")
+    mx.add_argument("matrix_file", help="Path to JSON array of run specs")
+    mx.add_argument("--out-dir", default="./results")
+    mx.add_argument("--reset-between", action="store_true", help="Run Docker/disk reset between matrix entries")
+    mx.add_argument("--clean-jobs", action="store_true", help="Also clear remote job dirs during --reset-between")
 
     return p
 
@@ -680,7 +768,10 @@ def main(argv: Sequence[str] | None = None, *, run: RunnerFn = default_exec) -> 
     args = parser.parse_args(argv)
     if args.command == "scorecard":
         report = build_scorecard([Path(a) for a in args.archives])
-        print(json.dumps(report, indent=2))
+        if args.markdown:
+            print(format_scorecard_markdown(report))
+        else:
+            print(json.dumps(report, indent=2))
         return 0
 
     cfg = RunnerConfig(
@@ -705,6 +796,7 @@ def main(argv: Sequence[str] | None = None, *, run: RunnerFn = default_exec) -> 
         "export": cmd_export,
         "dehydrate": cmd_dehydrate,
         "kill": cmd_kill,
+        "matrix": cmd_matrix,
     }
     report = handlers[args.command](args, cfg, run=run)
     print(json.dumps(report, indent=2))

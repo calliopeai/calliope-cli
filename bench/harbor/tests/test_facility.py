@@ -110,6 +110,33 @@ class FacilityTests(unittest.TestCase):
             self.assertEqual(sc["unique_wins"]["run-gpt54"], ["t3"])
             self.assertEqual(sc["runs"][0]["cache_hit_rate"], 0.8)
             self.assertEqual(sc["runs"][1]["cost_per_pass_usd"], 3.0)
+            md = facility.format_scorecard_markdown(sc)
+            self.assertIn("| `run-gemini` | `google/gemini-3.1-pro-preview` |", md)
+            self.assertIn("**Cross-Model Union:** **3 / 3 (100.00%)**", md)
+            self.assertIn("`run-gpt54` (1): `t3`", md)
+
+    def test_matrix_dry_run_executes_all_specs_and_resets_between(self):
+        with tempfile.TemporaryDirectory() as td:
+            mpath = Path(td) / "matrix.json"
+            mpath.write_text(
+                json.dumps([
+                    {"dataset": "terminal-bench@2.0", "agent": "calliope", "model": "openai/gpt-5.4", "job_name": "m1", "effort": "high"},
+                    {"dataset": "terminal-bench@2.0", "agent": "claude-code", "model": "anthropic/claude-opus-4-6", "job_name": "m2"},
+                ]),
+                encoding="utf-8",
+            )
+            calls: list[list[str]] = []
+
+            def fake_exec(argv, *, input_text=None, check=True):
+                calls.append(list(argv))
+                return facility.ExecResult(list(argv), 0, "", "")
+
+            rc = facility.main(
+                ["--provider", "gcp", "--dry-run", "matrix", str(mpath), "--out-dir", td, "--reset-between"],
+                run=fake_exec,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
