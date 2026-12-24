@@ -126,6 +126,14 @@ class CalliopeOptions(InstalledAgentOptions):
         ge=60,
         description="Optional CALLIOPE_SOFT_DEADLINE_SEC env override for graceful wrap-up before Harbor timeout.",
     )
+    verify_model: Annotated[str | None, Cli("--verify-model")] = Field(
+        default=None,
+        description="Optional secondary <provider>/<model> for cross-model verification (--verify-model).",
+    )
+    escalate_model: Annotated[str | None, Cli("--escalate-model")] = Field(
+        default=None,
+        description="Optional secondary <provider>/<model> for mid-run escalation (--escalate-model).",
+    )
 
 
 class CalliopeAgent(BaseInstalledAgent):
@@ -334,6 +342,19 @@ class CalliopeAgent(BaseInstalledAgent):
             gemini_key = env.get("GEMINI_API_KEY") or self._get_env("GEMINI_API_KEY")
             if gemini_key:
                 env["GOOGLE_API_KEY"] = gemini_key
+
+        # Forward secondary provider API keys when council flags are enabled.
+        for spec in (self.options.verify_model, self.options.escalate_model):
+            if not spec or "/" not in spec:
+                continue
+            sec_prov = _PROVIDER_ALIASES.get(spec.split("/", 1)[0].strip().lower())
+            sec_key_var = _PROVIDER_KEY_ENV.get(sec_prov or "")
+            if sec_key_var and sec_key_var not in env:
+                sec_key = self._get_env(sec_key_var)
+                if not sec_key and sec_prov == "google":
+                    sec_key = self._get_env("GEMINI_API_KEY")
+                if sec_key:
+                    env[sec_key_var] = sec_key
 
         env["CALLIOPE_CONTAINER"] = "1"
         env["CALLIOPE_PERMISSION_MODE"] = "auto"
