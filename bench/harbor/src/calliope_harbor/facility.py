@@ -48,6 +48,7 @@ class RunnerConfig:
     project: str | None = None
     machine_type: str | None = None
     disk_gb: int = 200
+    disk_type: str = "pd-ssd"
     spot: bool = True
     ttl_hours: int = DEFAULT_TTL_HOURS
     remote_workroot: str = DEFAULT_REMOTE_WORKROOT
@@ -299,7 +300,7 @@ class GcpProvider(CloudProvider):
             "--image-family", "ubuntu-2404-lts-amd64",
             "--image-project", "ubuntu-os-cloud",
             "--boot-disk-size", f"{cfg.disk_gb}GB",
-            "--boot-disk-type", "pd-ssd",
+            "--boot-disk-type", cfg.disk_type,
             "--labels", "purpose=calliope-bench-facility",
         ]
         if cfg.no_external_ip:
@@ -803,6 +804,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=None)
     p.add_argument("--machine-type", default=None)
     p.add_argument("--disk-gb", type=int, default=200)
+    p.add_argument("--disk-type", default="pd-ssd", help="GCP boot disk type (e.g. pd-ssd, pd-standard)")
     p.add_argument("--on-demand", action="store_true", help="Use on-demand instead of spot/preemptible")
     p.add_argument("--ttl-hours", type=int, default=DEFAULT_TTL_HOURS)
     p.add_argument("--ssh-user", default=None)
@@ -892,6 +894,7 @@ def main(argv: Sequence[str] | None = None, *, run: RunnerFn = default_exec) -> 
         project=args.project,
         machine_type=args.machine_type,
         disk_gb=args.disk_gb,
+        disk_type=args.disk_type,
         spot=not args.on_demand,
         ttl_hours=args.ttl_hours,
         ssh_user=args.ssh_user,
