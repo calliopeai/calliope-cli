@@ -71,9 +71,13 @@ class FacilityTests(unittest.TestCase):
             escalate_model="anthropic/claude-opus-4-6",
         )
         self.assertIn("calliope_harbor.agent:CalliopeAgent", cmd)
+        self.assertIn("reasoning_effort=high", cmd)
+        self.assertIn("verify_model=google/gemini-3.1-pro-preview", cmd)
+        self.assertIn("escalate_model=anthropic/claude-opus-4-6", cmd)
         self.assertIn("CALLIOPE_REASONING_EFFORT=high", cmd)
         self.assertIn("CALLIOPE_VERIFY_MODEL=google/gemini-3.1-pro-preview", cmd)
         self.assertIn("CALLIOPE_ESCALATE_MODEL=anthropic/claude-opus-4-6", cmd)
+        self.assertIn("--max-retries 1", cmd)
         self.assertIn("--include-task-name circuit-fibsqrt", cmd)
         self.assertIn("local_tarball=~/bench/tarballs/cli.tgz", cmd)
 
