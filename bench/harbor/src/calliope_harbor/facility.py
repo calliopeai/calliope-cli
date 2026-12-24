@@ -15,6 +15,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 from typing import Any, Callable, Sequence
 import zipfile
 
@@ -47,6 +48,7 @@ class RunnerConfig:
     project: str | None = None
     machine_type: str | None = None
     disk_gb: int = 200
+    disk_type: str = "pd-ssd"
     spot: bool = True
     ttl_hours: int = DEFAULT_TTL_HOURS
     remote_workroot: str = DEFAULT_REMOTE_WORKROOT
@@ -55,6 +57,7 @@ class RunnerConfig:
     ami: str | None = None
     subnet_id: str | None = None
     security_group_id: str | None = None
+    no_external_ip: bool = False
 
     @property
     def effective_machine_type(self) -> str:
@@ -104,9 +107,9 @@ def bootstrap_script(
         "set -euo pipefail",
         f"WORKROOT={workroot}",
         'mkdir -p "$WORKROOT/jobs" "$WORKROOT/tarballs" "$WORKROOT/exports"',
-        "if ! command -v docker >/dev/null 2>&1; then",
+        "if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then",
         "  sudo apt-get update -qq",
-        "  sudo apt-get install -y -qq ca-certificates curl git zip unzip jq docker.io",
+        "  sudo apt-get install -y -qq ca-certificates curl git zip unzip jq docker.io docker-compose-v2",
         "  sudo usermod -aG docker \"$USER\" || true",
         "  sudo systemctl enable --now docker",
         "fi",
@@ -150,6 +153,15 @@ def reset_script(*, workroot: str, clean_jobs: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _bash_path(path: str) -> str:
+    """Quote a remote path for bash while still allowing leading ~/ to expand via $HOME."""
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        return f'"$HOME"/{shlex.quote(path[2:])}'
+    return shlex.quote(path)
+
+
 def build_harbor_command(
     *,
     workroot: str,
@@ -167,22 +179,22 @@ def build_harbor_command(
 ) -> str:
     """Render the remote Harbor execution command sourcing the 0600 secrets file."""
     agent_spec = AGENT_SPECS.get(agent, agent)
-    cmd: list[str] = [
+    cmd_parts: list[str] = [
         "uv", "run", "harbor", "run",
-        "-d", dataset,
-        "-a", agent_spec,
-        "-m", model,
-        "-n", str(max(1, int(concurrency))),
-        "--jobs-dir", f"{workroot}/jobs",
-        "--job-name", job_name,
+        "-d", shlex.quote(dataset),
+        "-a", shlex.quote(agent_spec),
+        "-m", shlex.quote(model),
+        "-n", shlex.quote(str(max(1, int(concurrency)))),
+        "--jobs-dir", _bash_path(f"{workroot}/jobs"),
+        "--job-name", shlex.quote(job_name),
         "--agent-setup-timeout-multiplier", "2",
     ]
     if limit is not None and limit > 0:
-        cmd += ["-l", str(int(limit))]
+        cmd_parts += ["-l", shlex.quote(str(int(limit)))]
     for task in include_tasks:
-        cmd += ["--include-task-name", task]
+        cmd_parts += ["--include-task-name", shlex.quote(task)]
     if tarball_remote_path and agent == "calliope":
-        cmd += ["--ak", f"local_tarball={tarball_remote_path}"]
+        cmd_parts += ["--ak", shlex.quote(f"local_tarball={tarball_remote_path}")]
 
     env_exports: list[str] = []
     if effort:
@@ -198,7 +210,7 @@ def build_harbor_command(
         f'if [ -f {workroot}/.env ]; then set -a; . {workroot}/.env; set +a; fi',
         *env_exports,
         f"cd {workroot}/calliope-cli/bench/harbor",
-        " ".join(shlex.quote(tok) for tok in cmd),
+        " ".join(cmd_parts),
     ]
     return "\n".join(parts)
 
@@ -238,23 +250,56 @@ class GcpProvider(CloudProvider):
             base += ["--project", cfg.project]
         return base
 
+    def _region(self, cfg: RunnerConfig) -> str:
+        parts = cfg.zone.split("-")
+        return "-".join(parts[:-1]) if len(parts) >= 3 else cfg.zone
+
+    def _ensure_cloud_nat(self, cfg: RunnerConfig, run: RunnerFn) -> dict[str, Any]:
+        region = self._region(cfg)
+        router = f"{cfg.name}-router"
+        nat = f"{cfg.name}-nat"
+        r_probe = run(self._base(cfg) + ["routers", "describe", router, "--region", region], check=False)
+        if r_probe.returncode != 0:
+            run(self._base(cfg) + ["routers", "create", router, "--network", "default", "--region", region])
+        n_probe = run(
+            self._base(cfg) + ["routers", "nats", "describe", nat, "--router", router, "--region", region],
+            check=False,
+        )
+        if n_probe.returncode != 0:
+            run(self._base(cfg) + [
+                "routers", "nats", "create", nat,
+                "--router", router,
+                "--region", region,
+                "--auto-allocate-nat-external-ips",
+                "--nat-all-subnet-ip-ranges",
+            ])
+        return {"router": router, "nat": nat, "region": region}
+
     def create_or_start(self, cfg: RunnerConfig, run: RunnerFn, *, dry_run: bool = False) -> dict[str, Any]:
         desc = self._base(cfg) + [
             "instances", "describe", cfg.name, "--zone", cfg.zone, "--format=value(status)",
         ]
         if dry_run:
             create = self._create_argv(cfg)
-            return {"action": "create_or_start", "dry_run": True, "argv": create}
+            return {
+                "action": "create_or_start",
+                "dry_run": True,
+                "argv": create,
+                "no_external_ip": cfg.no_external_ip,
+            }
+        nat_info: dict[str, Any] | None = None
+        if cfg.no_external_ip:
+            nat_info = self._ensure_cloud_nat(cfg, run)
         probe = run(desc, check=False)
         status = probe.stdout.strip().upper()
         if probe.returncode == 0 and status == "RUNNING":
-            return {"action": "already_running", "status": status}
+            return {"action": "already_running", "status": status, "cloud_nat": nat_info}
         if probe.returncode == 0 and status in ("TERMINATED", "STOPPED"):
             start = self._base(cfg) + ["instances", "start", cfg.name, "--zone", cfg.zone]
             run(start)
-            return {"action": "started", "previous_status": status}
+            return {"action": "started", "previous_status": status, "cloud_nat": nat_info}
         run(self._create_argv(cfg))
-        return {"action": "created", "machine_type": cfg.effective_machine_type, "spot": cfg.spot}
+        return {"action": "created", "machine_type": cfg.effective_machine_type, "spot": cfg.spot, "cloud_nat": nat_info}
 
     def _create_argv(self, cfg: RunnerConfig) -> list[str]:
         argv = self._base(cfg) + [
@@ -264,9 +309,11 @@ class GcpProvider(CloudProvider):
             "--image-family", "ubuntu-2404-lts-amd64",
             "--image-project", "ubuntu-os-cloud",
             "--boot-disk-size", f"{cfg.disk_gb}GB",
-            "--boot-disk-type", "pd-ssd",
+            "--boot-disk-type", cfg.disk_type,
             "--labels", "purpose=calliope-bench-facility",
         ]
+        if cfg.no_external_ip:
+            argv += ["--no-address"]
         if cfg.spot:
             argv += ["--provisioning-model=SPOT", "--instance-termination-action=STOP"]
         return argv
@@ -281,19 +328,28 @@ class GcpProvider(CloudProvider):
         dry_run: bool = False,
     ) -> ExecResult:
         target = f"{cfg.ssh_user}@{cfg.name}" if cfg.ssh_user else cfg.name
-        argv = self._base(cfg) + ["ssh", target, "--zone", cfg.zone, "--command", f"bash -lc {shlex.quote(script)}"]
+        argv = self._base(cfg) + ["ssh", target, "--zone", cfg.zone]
+        if cfg.no_external_ip:
+            argv += ["--tunnel-through-iap"]
+        argv += ["--command", f"bash -lc {shlex.quote(script)}"]
         if dry_run:
             return ExecResult(argv, 0, "", "")
         return run(argv, input_text=input_text)
 
     def upload(self, cfg: RunnerConfig, local_path: Path, remote_path: str, run: RunnerFn, *, dry_run: bool = False) -> ExecResult:
         target = f"{cfg.ssh_user}@{cfg.name}" if cfg.ssh_user else cfg.name
-        argv = self._base(cfg) + ["scp", "--zone", cfg.zone, str(local_path), f"{target}:{remote_path}"]
+        argv = self._base(cfg) + ["scp", "--zone", cfg.zone]
+        if cfg.no_external_ip:
+            argv += ["--tunnel-through-iap"]
+        argv += [str(local_path), f"{target}:{remote_path}"]
         return ExecResult(argv, 0, "", "") if dry_run else run(argv)
 
     def download(self, cfg: RunnerConfig, remote_path: str, local_path: Path, run: RunnerFn, *, dry_run: bool = False) -> ExecResult:
         target = f"{cfg.ssh_user}@{cfg.name}" if cfg.ssh_user else cfg.name
-        argv = self._base(cfg) + ["scp", "--zone", cfg.zone, f"{target}:{remote_path}", str(local_path)]
+        argv = self._base(cfg) + ["scp", "--zone", cfg.zone]
+        if cfg.no_external_ip:
+            argv += ["--tunnel-through-iap"]
+        argv += [f"{target}:{remote_path}", str(local_path)]
         return ExecResult(argv, 0, "", "") if dry_run else run(argv)
 
     def stop(self, cfg: RunnerConfig, run: RunnerFn, *, dry_run: bool = False) -> dict[str, Any]:
@@ -304,9 +360,15 @@ class GcpProvider(CloudProvider):
 
     def destroy(self, cfg: RunnerConfig, run: RunnerFn, *, dry_run: bool = False) -> dict[str, Any]:
         argv = self._base(cfg) + ["instances", "delete", cfg.name, "--zone", cfg.zone, "--quiet"]
+        nat_router_deleted = False
         if not dry_run:
             run(argv)
-        return {"action": "killed", "dry_run": dry_run, "argv": argv}
+            if cfg.no_external_ip:
+                region = self._region(cfg)
+                router = f"{cfg.name}-router"
+                res = run(self._base(cfg) + ["routers", "delete", router, "--region", region, "--quiet"], check=False)
+                nat_router_deleted = res.returncode == 0
+        return {"action": "killed", "dry_run": dry_run, "argv": argv, "nat_router_deleted": nat_router_deleted}
 
 
 class AwsProvider(CloudProvider):
@@ -538,6 +600,15 @@ def collect_secret_env(env: dict[str, str] | None = None) -> str:
 def cmd_hydrate(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = default_exec) -> dict[str, Any]:
     prov = provider_for(cfg.provider)
     vm = prov.create_or_start(cfg, run, dry_run=args.dry_run)
+    if not args.dry_run and vm.get("action") in ("created", "started"):
+        for attempt in range(12):
+            try:
+                prov.ssh_exec(cfg, "true", run, dry_run=False)
+                break
+            except RuntimeError:
+                if attempt == 11:
+                    raise
+                time.sleep(5)
     boot = prov.ssh_exec(
         cfg,
         bootstrap_script(workroot=cfg.remote_workroot, ref=args.ref, ttl_hours=cfg.ttl_hours),
@@ -649,8 +720,8 @@ def cmd_export(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = defa
     remote_zip = f"{cfg.remote_workroot}/exports/{args.job_name}.zip"
     zip_script = (
         "set -euo pipefail\n"
-        f"cd {cfg.remote_workroot}/jobs\n"
-        f"zip -qr {shlex.quote(remote_zip)} {shlex.quote(args.job_name)}"
+        f"cd {_bash_path(f'{cfg.remote_workroot}/jobs')}\n"
+        f"zip -qr {_bash_path(remote_zip)} {shlex.quote(args.job_name)}"
     )
     prov.ssh_exec(cfg, zip_script, run, dry_run=args.dry_run)
     local_zip = out_dir / f"{args.job_name}.zip"
@@ -742,6 +813,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=None)
     p.add_argument("--machine-type", default=None)
     p.add_argument("--disk-gb", type=int, default=200)
+    p.add_argument("--disk-type", default="pd-ssd", help="GCP boot disk type (e.g. pd-ssd, pd-standard)")
     p.add_argument("--on-demand", action="store_true", help="Use on-demand instead of spot/preemptible")
     p.add_argument("--ttl-hours", type=int, default=DEFAULT_TTL_HOURS)
     p.add_argument("--ssh-user", default=None)
@@ -749,6 +821,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ami", default=None)
     p.add_argument("--subnet-id", default=None)
     p.add_argument("--security-group-id", default=None)
+    p.add_argument(
+        "--no-external-ip",
+        action="store_true",
+        help="GCP: create VM without external IP (uses Cloud NAT + IAP SSH tunnel)",
+    )
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true", dest="as_json")
 
@@ -826,6 +903,7 @@ def main(argv: Sequence[str] | None = None, *, run: RunnerFn = default_exec) -> 
         project=args.project,
         machine_type=args.machine_type,
         disk_gb=args.disk_gb,
+        disk_type=args.disk_type,
         spot=not args.on_demand,
         ttl_hours=args.ttl_hours,
         ssh_user=args.ssh_user,
@@ -833,6 +911,7 @@ def main(argv: Sequence[str] | None = None, *, run: RunnerFn = default_exec) -> 
         ami=args.ami,
         subnet_id=args.subnet_id,
         security_group_id=args.security_group_id,
+        no_external_ip=args.no_external_ip,
     )
     handlers = {
         "hydrate": cmd_hydrate,
