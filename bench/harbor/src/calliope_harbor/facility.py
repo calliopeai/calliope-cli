@@ -107,9 +107,9 @@ def bootstrap_script(
         "set -euo pipefail",
         f"WORKROOT={workroot}",
         'mkdir -p "$WORKROOT/jobs" "$WORKROOT/tarballs" "$WORKROOT/exports"',
-        "if ! command -v docker >/dev/null 2>&1; then",
+        "if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then",
         "  sudo apt-get update -qq",
-        "  sudo apt-get install -y -qq ca-certificates curl git zip unzip jq docker.io",
+        "  sudo apt-get install -y -qq ca-certificates curl git zip unzip jq docker.io docker-compose-v2",
         "  sudo usermod -aG docker \"$USER\" || true",
         "  sudo systemctl enable --now docker",
         "fi",
@@ -153,6 +153,15 @@ def reset_script(*, workroot: str, clean_jobs: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _bash_path(path: str) -> str:
+    """Quote a remote path for bash while still allowing leading ~/ to expand via $HOME."""
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        return f'"$HOME"/{shlex.quote(path[2:])}'
+    return shlex.quote(path)
+
+
 def build_harbor_command(
     *,
     workroot: str,
@@ -170,22 +179,22 @@ def build_harbor_command(
 ) -> str:
     """Render the remote Harbor execution command sourcing the 0600 secrets file."""
     agent_spec = AGENT_SPECS.get(agent, agent)
-    cmd: list[str] = [
+    cmd_parts: list[str] = [
         "uv", "run", "harbor", "run",
-        "-d", dataset,
-        "-a", agent_spec,
-        "-m", model,
-        "-n", str(max(1, int(concurrency))),
-        "--jobs-dir", f"{workroot}/jobs",
-        "--job-name", job_name,
+        "-d", shlex.quote(dataset),
+        "-a", shlex.quote(agent_spec),
+        "-m", shlex.quote(model),
+        "-n", shlex.quote(str(max(1, int(concurrency)))),
+        "--jobs-dir", _bash_path(f"{workroot}/jobs"),
+        "--job-name", shlex.quote(job_name),
         "--agent-setup-timeout-multiplier", "2",
     ]
     if limit is not None and limit > 0:
-        cmd += ["-l", str(int(limit))]
+        cmd_parts += ["-l", shlex.quote(str(int(limit)))]
     for task in include_tasks:
-        cmd += ["--include-task-name", task]
+        cmd_parts += ["--include-task-name", shlex.quote(task)]
     if tarball_remote_path and agent == "calliope":
-        cmd += ["--ak", f"local_tarball={tarball_remote_path}"]
+        cmd_parts += ["--ak", shlex.quote(f"local_tarball={tarball_remote_path}")]
 
     env_exports: list[str] = []
     if effort:
@@ -201,7 +210,7 @@ def build_harbor_command(
         f'if [ -f {workroot}/.env ]; then set -a; . {workroot}/.env; set +a; fi',
         *env_exports,
         f"cd {workroot}/calliope-cli/bench/harbor",
-        " ".join(shlex.quote(tok) for tok in cmd),
+        " ".join(cmd_parts),
     ]
     return "\n".join(parts)
 
@@ -711,8 +720,8 @@ def cmd_export(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = defa
     remote_zip = f"{cfg.remote_workroot}/exports/{args.job_name}.zip"
     zip_script = (
         "set -euo pipefail\n"
-        f"cd {cfg.remote_workroot}/jobs\n"
-        f"zip -qr {shlex.quote(remote_zip)} {shlex.quote(args.job_name)}"
+        f"cd {_bash_path(f'{cfg.remote_workroot}/jobs')}\n"
+        f"zip -qr {_bash_path(remote_zip)} {shlex.quote(args.job_name)}"
     )
     prov.ssh_exec(cfg, zip_script, run, dry_run=args.dry_run)
     local_zip = out_dir / f"{args.job_name}.zip"
