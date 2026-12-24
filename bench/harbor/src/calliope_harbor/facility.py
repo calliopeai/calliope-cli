@@ -188,13 +188,22 @@ def build_harbor_command(
         "--jobs-dir", _bash_path(f"{workroot}/jobs"),
         "--job-name", shlex.quote(job_name),
         "--agent-setup-timeout-multiplier", "2",
+        "--max-retries", "1",
+        "--retry-include", "EnvironmentStartTimeoutError",
     ]
     if limit is not None and limit > 0:
         cmd_parts += ["-l", shlex.quote(str(int(limit)))]
     for task in include_tasks:
         cmd_parts += ["--include-task-name", shlex.quote(task)]
-    if tarball_remote_path and agent == "calliope":
-        cmd_parts += ["--ak", shlex.quote(f"local_tarball={tarball_remote_path}")]
+    if agent == "calliope":
+        if tarball_remote_path:
+            cmd_parts += ["--ak", shlex.quote(f"local_tarball={tarball_remote_path}")]
+        if effort:
+            cmd_parts += ["--ak", shlex.quote(f"reasoning_effort={effort}")]
+        if council_verify_model:
+            cmd_parts += ["--ak", shlex.quote(f"verify_model={council_verify_model}")]
+        if escalate_model:
+            cmd_parts += ["--ak", shlex.quote(f"escalate_model={escalate_model}")]
 
     env_exports: list[str] = []
     if effort:
