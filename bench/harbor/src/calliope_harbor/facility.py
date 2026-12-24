@@ -576,6 +576,20 @@ def cmd_hydrate(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = def
     }
 
 
+def _run_on_complete(
+    action: str,
+    cfg: RunnerConfig,
+    run: RunnerFn,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    if action == "dehydrate":
+        return provider_for(cfg.provider).stop(cfg, run, dry_run=dry_run)
+    if action == "kill":
+        return provider_for(cfg.provider).destroy(cfg, run, dry_run=dry_run)
+    return None
+
+
 def cmd_run(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = default_exec) -> dict[str, Any]:
     prov = provider_for(cfg.provider)
     script = build_harbor_command(
@@ -592,7 +606,15 @@ def cmd_run(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = default
         council_verify_model=args.verify_model,
         escalate_model=args.escalate_model,
     )
-    res = prov.ssh_exec(cfg, script, run, dry_run=args.dry_run)
+    on_complete = getattr(args, "on_complete", "keep") or "keep"
+    if getattr(args, "keep_warm", False):
+        on_complete = "keep"
+    cleanup: dict[str, Any] | None = None
+    try:
+        res = prov.ssh_exec(cfg, script, run, dry_run=args.dry_run)
+    finally:
+        if on_complete != "keep":
+            cleanup = _run_on_complete(on_complete, cfg, run, dry_run=args.dry_run)
     return {
         "format": FORMAT,
         "command": "run",
@@ -601,6 +623,8 @@ def cmd_run(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = default
         "agent": args.agent,
         "model": args.model,
         "keep_warm": bool(args.keep_warm),
+        "on_complete": on_complete,
+        "cleanup": cleanup,
         "dry_run": bool(args.dry_run),
         "returncode": res.returncode,
     }
@@ -655,46 +679,55 @@ def cmd_kill(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = defaul
 
 
 def cmd_matrix(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = default_exec) -> dict[str, Any]:
-    """Execute a JSON matrix of Harbor runs sequentially with optional export and reset between runs."""
+    """Execute a JSON matrix of Harbor runs sequentially with optional export, reset, and auto-cleanup."""
     specs = json.loads(Path(args.matrix_file).read_text(encoding="utf-8"))
     if not isinstance(specs, list) or not specs:
         raise ValueError("Matrix JSON must be a non-empty list of run specs")
+    on_complete = getattr(args, "on_complete", "dehydrate") or "dehydrate"
     results: list[dict[str, Any]] = []
     exported_archives: list[Path] = []
-    for idx, spec in enumerate(specs):
-        if not isinstance(spec, dict) or not spec.get("model") or not spec.get("job_name"):
-            raise ValueError(f"Matrix entry #{idx} requires 'model' and 'job_name'")
-        run_ns = argparse.Namespace(
-            dataset=spec.get("dataset", "terminal-bench@2.0"),
-            agent=spec.get("agent", "calliope"),
-            model=spec["model"],
-            job_name=spec["job_name"],
-            concurrency=int(spec.get("concurrency", 6)),
-            limit=spec.get("limit"),
-            include_task=spec.get("include_tasks") or [],
-            remote_tarball=spec.get("remote_tarball"),
-            effort=spec.get("effort"),
-            verify_model=spec.get("verify_model"),
-            escalate_model=spec.get("escalate_model"),
-            keep_warm=True,
-            dry_run=args.dry_run,
-        )
-        run_out = cmd_run(run_ns, cfg, run=run)
-        exp_ns = argparse.Namespace(job_name=spec["job_name"], out_dir=args.out_dir, dry_run=args.dry_run)
-        exp_out = cmd_export(exp_ns, cfg, run=run)
-        archive = Path(exp_out["local_archive"])
-        if archive.is_file():
-            exported_archives.append(archive)
-        reset_out = None
-        if args.reset_between and idx < len(specs) - 1:
-            rst_ns = argparse.Namespace(clean_jobs=bool(args.clean_jobs), dry_run=args.dry_run)
-            reset_out = cmd_reset(rst_ns, cfg, run=run)
-        results.append({"run": run_out, "export": exp_out, "reset": reset_out})
+    cleanup: dict[str, Any] | None = None
+    try:
+        for idx, spec in enumerate(specs):
+            if not isinstance(spec, dict) or not spec.get("model") or not spec.get("job_name"):
+                raise ValueError(f"Matrix entry #{idx} requires 'model' and 'job_name'")
+            run_ns = argparse.Namespace(
+                dataset=spec.get("dataset", "terminal-bench@2.0"),
+                agent=spec.get("agent", "calliope"),
+                model=spec["model"],
+                job_name=spec["job_name"],
+                concurrency=int(spec.get("concurrency", 6)),
+                limit=spec.get("limit"),
+                include_task=spec.get("include_tasks") or [],
+                remote_tarball=spec.get("remote_tarball"),
+                effort=spec.get("effort"),
+                verify_model=spec.get("verify_model"),
+                escalate_model=spec.get("escalate_model"),
+                keep_warm=True,
+                on_complete="keep",
+                dry_run=args.dry_run,
+            )
+            run_out = cmd_run(run_ns, cfg, run=run)
+            exp_ns = argparse.Namespace(job_name=spec["job_name"], out_dir=args.out_dir, dry_run=args.dry_run)
+            exp_out = cmd_export(exp_ns, cfg, run=run)
+            archive = Path(exp_out["local_archive"])
+            if archive.is_file():
+                exported_archives.append(archive)
+            reset_out = None
+            if args.reset_between and idx < len(specs) - 1:
+                rst_ns = argparse.Namespace(clean_jobs=bool(args.clean_jobs), dry_run=args.dry_run)
+                reset_out = cmd_reset(rst_ns, cfg, run=run)
+            results.append({"run": run_out, "export": exp_out, "reset": reset_out})
+    finally:
+        if on_complete != "keep":
+            cleanup = _run_on_complete(on_complete, cfg, run, dry_run=args.dry_run)
     scorecard = build_scorecard(exported_archives) if exported_archives else None
     return {
         "format": FORMAT,
         "command": "matrix",
         "dry_run": bool(args.dry_run),
+        "on_complete": on_complete,
+        "cleanup": cleanup,
         "count": len(results),
         "results": results,
         "scorecard": scorecard,
@@ -739,6 +772,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--verify-model", default=None)
     r.add_argument("--escalate-model", default=None)
     r.add_argument("--keep-warm", action="store_true")
+    r.add_argument(
+        "--on-complete",
+        choices=("keep", "dehydrate", "kill"),
+        default="keep",
+        help="Auto-cleanup action after run finishes or fails (default: keep)",
+    )
 
     rs = sub.add_parser("reset", help="Prune Docker images/volumes/cache between runs")
     rs.add_argument("--clean-jobs", action="store_true", help="Also remove remote job & export dirs")
@@ -759,6 +798,12 @@ def build_parser() -> argparse.ArgumentParser:
     mx.add_argument("--out-dir", default="./results")
     mx.add_argument("--reset-between", action="store_true", help="Run Docker/disk reset between matrix entries")
     mx.add_argument("--clean-jobs", action="store_true", help="Also clear remote job dirs during --reset-between")
+    mx.add_argument(
+        "--on-complete",
+        choices=("keep", "dehydrate", "kill"),
+        default="dehydrate",
+        help="Auto-cleanup action when matrix finishes or fails (default: dehydrate)",
+    )
 
     return p
 

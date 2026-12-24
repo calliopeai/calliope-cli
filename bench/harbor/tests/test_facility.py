@@ -132,11 +132,27 @@ class FacilityTests(unittest.TestCase):
                 return facility.ExecResult(list(argv), 0, "", "")
 
             rc = facility.main(
-                ["--provider", "gcp", "--dry-run", "matrix", str(mpath), "--out-dir", td, "--reset-between"],
+                ["--provider", "gcp", "--dry-run", "matrix", str(mpath), "--out-dir", td, "--reset-between", "--on-complete", "kill"],
                 run=fake_exec,
             )
             self.assertEqual(rc, 0)
             self.assertEqual(calls, [])
+
+            # Verify --on-complete runs even if a matrix entry raises during execution
+            cleanup_calls: list[list[str]] = []
+
+            def failing_exec(argv, *, input_text=None, check=True):
+                cleanup_calls.append(list(argv))
+                if "ssh" in argv:
+                    raise RuntimeError("simulated ssh failure")
+                return facility.ExecResult(list(argv), 0, "", "")
+
+            with self.assertRaises(RuntimeError):
+                facility.main(
+                    ["--provider", "gcp", "matrix", str(mpath), "--out-dir", td, "--on-complete", "dehydrate"],
+                    run=failing_exec,
+                )
+            self.assertTrue(any("stop" in c for c in cleanup_calls))
 
 
 if __name__ == "__main__":
