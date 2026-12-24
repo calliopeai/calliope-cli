@@ -154,6 +154,45 @@ class FacilityTests(unittest.TestCase):
                 )
             self.assertTrue(any("stop" in c for c in cleanup_calls))
 
+    def test_gcp_no_external_ip_uses_iap_and_cloud_nat(self):
+        calls: list[list[str]] = []
+
+        def fake_exec(argv, *, input_text=None, check=True):
+            calls.append(list(argv))
+            if "describe" in argv:
+                return facility.ExecResult(list(argv), 1, "", "not found")
+            return facility.ExecResult(list(argv), 0, "HYDRATED x86_64 16cpu 62GiB 180Gfree\n", "")
+
+        rc = facility.main(
+            [
+                "--provider", "gcp",
+                "--project", "calliopealpha",
+                "--zone", "us-central1-a",
+                "--no-external-ip",
+                "hydrate",
+            ],
+            run=fake_exec,
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(any("routers" in c and "create" in c and "calliope-bench-runner-router" in c for c in calls))
+        self.assertTrue(any("nats" in c and "create" in c and "calliope-bench-runner-nat" in c for c in calls))
+        self.assertTrue(any("instances" in c and "create" in c and "--no-address" in c for c in calls))
+        self.assertTrue(any("ssh" in c and "--tunnel-through-iap" in c for c in calls))
+
+        calls.clear()
+        rc = facility.main(
+            [
+                "--provider", "gcp",
+                "--project", "calliopealpha",
+                "--zone", "us-central1-a",
+                "--no-external-ip",
+                "kill",
+            ],
+            run=fake_exec,
+        )
+        self.assertEqual(rc, 0)
+        self.assertTrue(any("routers" in c and "delete" in c and "calliope-bench-runner-router" in c for c in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

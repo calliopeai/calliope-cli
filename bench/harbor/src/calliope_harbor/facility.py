@@ -15,6 +15,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 from typing import Any, Callable, Sequence
 import zipfile
 
@@ -55,6 +56,7 @@ class RunnerConfig:
     ami: str | None = None
     subnet_id: str | None = None
     security_group_id: str | None = None
+    no_external_ip: bool = False
 
     @property
     def effective_machine_type(self) -> str:
@@ -238,23 +240,56 @@ class GcpProvider(CloudProvider):
             base += ["--project", cfg.project]
         return base
 
+    def _region(self, cfg: RunnerConfig) -> str:
+        parts = cfg.zone.split("-")
+        return "-".join(parts[:-1]) if len(parts) >= 3 else cfg.zone
+
+    def _ensure_cloud_nat(self, cfg: RunnerConfig, run: RunnerFn) -> dict[str, Any]:
+        region = self._region(cfg)
+        router = f"{cfg.name}-router"
+        nat = f"{cfg.name}-nat"
+        r_probe = run(self._base(cfg) + ["routers", "describe", router, "--region", region], check=False)
+        if r_probe.returncode != 0:
+            run(self._base(cfg) + ["routers", "create", router, "--network", "default", "--region", region])
+        n_probe = run(
+            self._base(cfg) + ["routers", "nats", "describe", nat, "--router", router, "--region", region],
+            check=False,
+        )
+        if n_probe.returncode != 0:
+            run(self._base(cfg) + [
+                "routers", "nats", "create", nat,
+                "--router", router,
+                "--region", region,
+                "--auto-allocate-nat-external-ips",
+                "--nat-all-subnet-ip-ranges",
+            ])
+        return {"router": router, "nat": nat, "region": region}
+
     def create_or_start(self, cfg: RunnerConfig, run: RunnerFn, *, dry_run: bool = False) -> dict[str, Any]:
         desc = self._base(cfg) + [
             "instances", "describe", cfg.name, "--zone", cfg.zone, "--format=value(status)",
         ]
         if dry_run:
             create = self._create_argv(cfg)
-            return {"action": "create_or_start", "dry_run": True, "argv": create}
+            return {
+                "action": "create_or_start",
+                "dry_run": True,
+                "argv": create,
+                "no_external_ip": cfg.no_external_ip,
+            }
+        nat_info: dict[str, Any] | None = None
+        if cfg.no_external_ip:
+            nat_info = self._ensure_cloud_nat(cfg, run)
         probe = run(desc, check=False)
         status = probe.stdout.strip().upper()
         if probe.returncode == 0 and status == "RUNNING":
-            return {"action": "already_running", "status": status}
+            return {"action": "already_running", "status": status, "cloud_nat": nat_info}
         if probe.returncode == 0 and status in ("TERMINATED", "STOPPED"):
             start = self._base(cfg) + ["instances", "start", cfg.name, "--zone", cfg.zone]
             run(start)
-            return {"action": "started", "previous_status": status}
+            return {"action": "started", "previous_status": status, "cloud_nat": nat_info}
         run(self._create_argv(cfg))
-        return {"action": "created", "machine_type": cfg.effective_machine_type, "spot": cfg.spot}
+        return {"action": "created", "machine_type": cfg.effective_machine_type, "spot": cfg.spot, "cloud_nat": nat_info}
 
     def _create_argv(self, cfg: RunnerConfig) -> list[str]:
         argv = self._base(cfg) + [
@@ -267,6 +302,8 @@ class GcpProvider(CloudProvider):
             "--boot-disk-type", "pd-ssd",
             "--labels", "purpose=calliope-bench-facility",
         ]
+        if cfg.no_external_ip:
+            argv += ["--no-address"]
         if cfg.spot:
             argv += ["--provisioning-model=SPOT", "--instance-termination-action=STOP"]
         return argv
@@ -281,19 +318,28 @@ class GcpProvider(CloudProvider):
         dry_run: bool = False,
     ) -> ExecResult:
         target = f"{cfg.ssh_user}@{cfg.name}" if cfg.ssh_user else cfg.name
-        argv = self._base(cfg) + ["ssh", target, "--zone", cfg.zone, "--command", f"bash -lc {shlex.quote(script)}"]
+        argv = self._base(cfg) + ["ssh", target, "--zone", cfg.zone]
+        if cfg.no_external_ip:
+            argv += ["--tunnel-through-iap"]
+        argv += ["--command", f"bash -lc {shlex.quote(script)}"]
         if dry_run:
             return ExecResult(argv, 0, "", "")
         return run(argv, input_text=input_text)
 
     def upload(self, cfg: RunnerConfig, local_path: Path, remote_path: str, run: RunnerFn, *, dry_run: bool = False) -> ExecResult:
         target = f"{cfg.ssh_user}@{cfg.name}" if cfg.ssh_user else cfg.name
-        argv = self._base(cfg) + ["scp", "--zone", cfg.zone, str(local_path), f"{target}:{remote_path}"]
+        argv = self._base(cfg) + ["scp", "--zone", cfg.zone]
+        if cfg.no_external_ip:
+            argv += ["--tunnel-through-iap"]
+        argv += [str(local_path), f"{target}:{remote_path}"]
         return ExecResult(argv, 0, "", "") if dry_run else run(argv)
 
     def download(self, cfg: RunnerConfig, remote_path: str, local_path: Path, run: RunnerFn, *, dry_run: bool = False) -> ExecResult:
         target = f"{cfg.ssh_user}@{cfg.name}" if cfg.ssh_user else cfg.name
-        argv = self._base(cfg) + ["scp", "--zone", cfg.zone, f"{target}:{remote_path}", str(local_path)]
+        argv = self._base(cfg) + ["scp", "--zone", cfg.zone]
+        if cfg.no_external_ip:
+            argv += ["--tunnel-through-iap"]
+        argv += [f"{target}:{remote_path}", str(local_path)]
         return ExecResult(argv, 0, "", "") if dry_run else run(argv)
 
     def stop(self, cfg: RunnerConfig, run: RunnerFn, *, dry_run: bool = False) -> dict[str, Any]:
@@ -304,9 +350,15 @@ class GcpProvider(CloudProvider):
 
     def destroy(self, cfg: RunnerConfig, run: RunnerFn, *, dry_run: bool = False) -> dict[str, Any]:
         argv = self._base(cfg) + ["instances", "delete", cfg.name, "--zone", cfg.zone, "--quiet"]
+        nat_router_deleted = False
         if not dry_run:
             run(argv)
-        return {"action": "killed", "dry_run": dry_run, "argv": argv}
+            if cfg.no_external_ip:
+                region = self._region(cfg)
+                router = f"{cfg.name}-router"
+                res = run(self._base(cfg) + ["routers", "delete", router, "--region", region, "--quiet"], check=False)
+                nat_router_deleted = res.returncode == 0
+        return {"action": "killed", "dry_run": dry_run, "argv": argv, "nat_router_deleted": nat_router_deleted}
 
 
 class AwsProvider(CloudProvider):
@@ -538,6 +590,15 @@ def collect_secret_env(env: dict[str, str] | None = None) -> str:
 def cmd_hydrate(args: argparse.Namespace, cfg: RunnerConfig, run: RunnerFn = default_exec) -> dict[str, Any]:
     prov = provider_for(cfg.provider)
     vm = prov.create_or_start(cfg, run, dry_run=args.dry_run)
+    if not args.dry_run and vm.get("action") in ("created", "started"):
+        for attempt in range(12):
+            try:
+                prov.ssh_exec(cfg, "true", run, dry_run=False)
+                break
+            except RuntimeError:
+                if attempt == 11:
+                    raise
+                time.sleep(5)
     boot = prov.ssh_exec(
         cfg,
         bootstrap_script(workroot=cfg.remote_workroot, ref=args.ref, ttl_hours=cfg.ttl_hours),
@@ -749,6 +810,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ami", default=None)
     p.add_argument("--subnet-id", default=None)
     p.add_argument("--security-group-id", default=None)
+    p.add_argument(
+        "--no-external-ip",
+        action="store_true",
+        help="GCP: create VM without external IP (uses Cloud NAT + IAP SSH tunnel)",
+    )
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true", dest="as_json")
 
@@ -833,6 +899,7 @@ def main(argv: Sequence[str] | None = None, *, run: RunnerFn = default_exec) -> 
         ami=args.ami,
         subnet_id=args.subnet_id,
         security_group_id=args.security_group_id,
+        no_external_ip=args.no_external_ip,
     )
     handlers = {
         "hydrate": cmd_hydrate,
