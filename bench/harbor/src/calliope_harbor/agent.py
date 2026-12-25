@@ -344,16 +344,19 @@ class CalliopeAgent(BaseInstalledAgent):
                 env["GOOGLE_API_KEY"] = gemini_key
 
         # Forward secondary provider API keys when council flags are enabled.
+        # Always prefer the real host env var for secondary providers so Harbor's
+        # fallback access.env (which may populate OPENAI_API_KEY with another
+        # provider's key when LiteLLM falls back) never clobbers council auth.
         for spec in (self.options.verify_model, self.options.escalate_model):
             if not spec or "/" not in spec:
                 continue
             sec_prov = _PROVIDER_ALIASES.get(spec.split("/", 1)[0].strip().lower())
             sec_key_var = _PROVIDER_KEY_ENV.get(sec_prov or "")
-            if sec_key_var and sec_key_var not in env:
+            if sec_key_var:
                 sec_key = self._get_env(sec_key_var)
                 if not sec_key and sec_prov == "google":
                     sec_key = self._get_env("GEMINI_API_KEY")
-                if sec_key:
+                if sec_key and (sec_prov != calliope_provider or sec_key_var not in env):
                     env[sec_key_var] = sec_key
 
         env["CALLIOPE_CONTAINER"] = "1"
