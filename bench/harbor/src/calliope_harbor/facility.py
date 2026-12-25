@@ -340,7 +340,11 @@ class GcpProvider(CloudProvider):
         argv = self._base(cfg) + ["ssh", target, "--zone", cfg.zone]
         if cfg.no_external_ip:
             argv += ["--tunnel-through-iap"]
-        argv += ["--command", f"bash -lc {shlex.quote(script)}"]
+        argv += [
+            "--ssh-flag=-o", "--ssh-flag=ServerAliveInterval=30",
+            "--ssh-flag=-o", "--ssh-flag=ServerAliveCountMax=6",
+            "--command", f"bash -lc {shlex.quote(script)}",
+        ]
         if dry_run:
             return ExecResult(argv, 0, "", "")
         return run(argv, input_text=input_text)
