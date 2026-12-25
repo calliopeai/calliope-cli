@@ -1021,16 +1021,30 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           await hostCallback('onWarning', () => options.onWarning?.(loopMsg));
           ephemeralNotices.push({ role: 'system', content: loopMsg });
         }
+        const normalizeMessagesForCrossProvider = (msgs: Message[]): Message[] =>
+          msgs.map(m => {
+            if (!m.providerMetadata) return m;
+            const { calliopeRouting } = m.providerMetadata as Record<string, unknown>;
+            if (calliopeRouting !== undefined) {
+              return { ...m, providerMetadata: { calliopeRouting } };
+            }
+            const copy = { ...m };
+            delete copy.providerMetadata;
+            return copy;
+          });
         const baseOutboundMessages = options.pruneStaleToolOutputs && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState
           ? pruneStaleToolOutputs(currentRequest.messages).messages
           : currentRequest.messages;
         const effectiveRequest = turnEscalatedTarget
           ? { ...currentRequest, provider: turnEscalatedTarget.provider, model: turnEscalatedTarget.model, route: undefined }
           : currentRequest;
+        const outboundMessages = turnEscalatedTarget
+          ? normalizeMessagesForCrossProvider(baseOutboundMessages)
+          : baseOutboundMessages;
         const outboundRequest = ephemeralNotices.length
-          ? { ...effectiveRequest, messages: [...baseOutboundMessages, ...ephemeralNotices] }
-          : baseOutboundMessages !== effectiveRequest.messages
-            ? { ...effectiveRequest, messages: baseOutboundMessages }
+          ? { ...effectiveRequest, messages: [...outboundMessages, ...ephemeralNotices] }
+          : outboundMessages !== effectiveRequest.messages
+            ? { ...effectiveRequest, messages: outboundMessages }
             : effectiveRequest;
         const isImageRejectionError = (err: unknown): boolean => {
           const status = (err as { status?: unknown })?.status;
@@ -1053,31 +1067,51 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           return stripped;
         };
         let response: LLMResponse;
+        let escalatedResponseUsed = Boolean(turnEscalatedTarget);
         try {
           response = await request(outboundRequest, primaryExtra, true, primaryOperation, Boolean(turnEscalatedTarget));
         } catch (reqError) {
           const errMsg = reqError instanceof Error ? reqError.message : String(reqError);
-          if (!guard && !retainProviderResponse && !retainProviderRequest && isImageRejectionError(reqError) && stripImageBlocksInPlace(messages.current, errMsg)) {
+          if (turnEscalatedTarget) {
+            escalatedResponseUsed = false;
+            await hostCallback('onWarning', () => options.onWarning?.(`[MODEL ESCALATION] Escalated turn to ${turnEscalatedTarget!.provider}/${turnEscalatedTarget!.model} failed (${errMsg.slice(0, 140)}); falling back to primary model.`));
+            const primaryFallbackOutbound = ephemeralNotices.length
+              ? { ...currentRequest, messages: [...baseOutboundMessages, ...ephemeralNotices] }
+              : baseOutboundMessages !== currentRequest.messages
+                ? { ...currentRequest, messages: baseOutboundMessages }
+                : currentRequest;
+            response = await request(primaryFallbackOutbound, primaryExtra, true, primaryOperation, false);
+          } else if (!guard && !retainProviderResponse && !retainProviderRequest && isImageRejectionError(reqError) && stripImageBlocksInPlace(messages.current, errMsg)) {
             await hostCallback('onWarning', () => options.onWarning?.(`Provider rejected image attachment (${errMsg.slice(0, 140)}); stripping image blocks and retrying.`));
             const strippedOutbound = ephemeralNotices.length
               ? { ...effectiveRequest, messages: [...messages.current, ...ephemeralNotices] }
               : { ...effectiveRequest, messages: messages.current };
-            response = await request(strippedOutbound, primaryExtra, true, primaryOperation, Boolean(turnEscalatedTarget));
-          } else if (!turnEscalatedTarget && options.escalateModel && modelEscalationsUsed < MAX_MODEL_ESCALATIONS && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState && reqError instanceof ProviderRefusalError) {
+            response = await request(strippedOutbound, primaryExtra, true, primaryOperation, false);
+          } else if (options.escalateModel && modelEscalationsUsed < MAX_MODEL_ESCALATIONS && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState && reqError instanceof ProviderRefusalError) {
             modelEscalationsUsed++;
+            escalatedResponseUsed = true;
             const fallback = options.escalateModel;
             await hostCallback('onWarning', () => options.onWarning?.(`[MODEL ESCALATION] Primary model refused; escalating turn to ${fallback.provider}/${fallback.model} (${modelEscalationsUsed}/${MAX_MODEL_ESCALATIONS}).`));
-            response = await request({ ...outboundRequest, provider: fallback.provider, model: fallback.model, route: undefined }, primaryExtra, true, primaryOperation, true);
+            response = await request(
+              { ...outboundRequest, provider: fallback.provider, model: fallback.model, route: undefined, messages: normalizeMessagesForCrossProvider(outboundRequest.messages) },
+              primaryExtra,
+              true,
+              primaryOperation,
+              true,
+            );
           } else {
             throw reqError;
           }
         }
         throwIfCancelled(signal);
+        const storedProviderMetadata = escalatedResponseUsed
+          ? { calliopeRouting: { provider: currentRequest.provider, model: currentRequest.model } }
+          : { ...response.providerMetadata, calliopeRouting: { provider: currentRequest.provider, model: currentRequest.model } };
         // A reply cut off by the output limit may carry a partial tool call: never run, store or repair it.
         if (options.continueOnLength && response.finishReason === 'length' && response.toolCalls?.length) response = { ...response, toolCalls: undefined };
         try { checkBudget(); }
         catch (error) {
-          messages.current.push({ role: 'assistant', content: response.content, ...(response.toolCalls?.length ? { toolCalls: response.toolCalls } : {}), providerMetadata: { ...response.providerMetadata, calliopeRouting: { provider: currentRequest.provider, model: currentRequest.model } } });
+          messages.current.push({ role: 'assistant', content: response.content, ...(response.toolCalls?.length ? { toolCalls: response.toolCalls } : {}), providerMetadata: storedProviderMetadata });
           recordedResponse();
           await checkpoint('active');
           throwIfCancelled(signal);
@@ -1086,7 +1120,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         }
         if (options.continueOnLength && response.finishReason === 'error' && response.errorCode === 'invalid_tool_arguments') {
           messages.current.push({ role: 'assistant', content: response.content,
-            providerMetadata: { ...response.providerMetadata, calliopeRouting: { provider: currentRequest.provider, model: currentRequest.model } } });
+            providerMetadata: storedProviderMetadata });
           recordedResponse();
           await checkpoint('active');
           throwIfCancelled(signal);
@@ -1118,7 +1152,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         if (repairProviderError) throw repairProviderError;
         throwIfCancelled(signal);
         const pendingCalls = response.toolCalls ? structuredClone(response.toolCalls) : undefined;
-        messages.current.push({ role: 'assistant', content: response.content, ...(pendingCalls?.length ? { toolCalls: structuredClone(pendingCalls) } : {}), providerMetadata: { ...response.providerMetadata, calliopeRouting: { provider: currentRequest.provider, model: currentRequest.model } } });
+        messages.current.push({ role: 'assistant', content: response.content, ...(pendingCalls?.length ? { toolCalls: structuredClone(pendingCalls) } : {}), providerMetadata: storedProviderMetadata });
         if (pendingCalls?.length) effect({ kind: 'tool', id: pendingCalls[0]!.id });
         else recordedResponse();
         await checkpoint('active');
