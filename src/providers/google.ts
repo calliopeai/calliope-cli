@@ -93,8 +93,10 @@ async function chatGoogleLegacy(
       const parts: any[] = [];
       const text = getTextContent(m.content);
       if (text) parts.push({ text });
+      const savedSigs = (m.providerMetadata?.google as { thoughtSignatures?: Record<string, string> } | undefined)?.thoughtSignatures;
       for (const tc of m.toolCalls) {
-        parts.push({ functionCall: { name: tc.name, args: tc.arguments } });
+        const sig = savedSigs?.[tc.id] ?? (isGemini3OrNewer(model) ? 'skip_thought_signature_validator' : undefined);
+        parts.push({ functionCall: { name: tc.name, args: tc.arguments }, ...(sig ? { thoughtSignature: sig } : {}) });
       }
       history.push({ role: 'model', parts });
     } else {
@@ -405,10 +407,13 @@ async function chatGoogleGenAI(
         : { inlineData: { mimeType: part.mediaType, data: part.data } });
     if (m.role === 'assistant') {
       const savedSigs = (m.providerMetadata?.google as { thoughtSignatures?: Record<string, string> } | undefined)?.thoughtSignatures;
-      const callParts = (m.toolCalls ?? []).map(tc => ({
-        functionCall: { name: tc.name, args: tc.arguments },
-        ...(savedSigs?.[tc.id] ? { thoughtSignature: savedSigs[tc.id] } : {}),
-      }));
+      const callParts = (m.toolCalls ?? []).map(tc => {
+        const sig = savedSigs?.[tc.id] ?? (isGemini3OrNewer(model) ? 'skip_thought_signature_validator' : undefined);
+        return {
+          functionCall: { name: tc.name, args: tc.arguments },
+          ...(sig ? { thoughtSignature: sig } : {}),
+        };
+      });
       contents.push({ role: 'model', parts: [...parts, ...callParts] });
     } else {
       contents.push({ role: 'user', parts });
