@@ -179,12 +179,16 @@ export async function selectRoute(request: RoutingRequest): Promise<RoutingDecis
       if(pool&&!pinnedModel&&(!explicit||pool.some(t=>t.provider===provider))&&!smartTargetMatches(pool,provider,model)){exclude(provider,'outside-smart-pool',model.id);continue;}
       let reviewedEfforts: ModelInfo['reasoningEfforts'];
       if (needs.reasoningEffort !== undefined) {
-        if (provider !== 'anthropic' && !(provider === 'openai' && requiresResponsesAPI(preferredModel??model.id))) {
+        const targetModelId = preferredModel ?? model.id;
+        const isGoogleThinking = provider === 'google' && /^gemini-(?:2\.5|[3-9]|\d{2})/i.test(targetModelId);
+        if (provider !== 'anthropic' && !isGoogleThinking && !(provider === 'openai' && requiresResponsesAPI(targetModelId))) {
           exclude(provider, 'reasoning-effort-protocol-unsupported', model.id); continue;
         }
-        if (provider === 'openai' && model.reasoningEfforts === undefined && evidence === 'live') {
+        if (isGoogleThinking && model.reasoningEfforts === undefined) {
+          reviewedEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+        } else if (provider === 'openai' && model.reasoningEfforts === undefined && evidence === 'live') {
           try {
-            const profile = readBillingEvidence({provider,model:preferredModel??model.id,target:target.key}, request.project??process.cwd())?.profile;
+            const profile = readBillingEvidence({provider,model:targetModelId,target:target.key}, request.project??process.cwd())?.profile;
             if (profile?.admission === 'reviewed-full-context-v1') reviewedEfforts = profile.reasoningEfforts;
           } catch { exclude(provider, 'invalid-reviewed-effort-evidence', model.id); continue; }
         }
