@@ -266,6 +266,7 @@ function getGoogleClient(
 }
 
 const GEMINI_THINKING_BUDGETS: Record<string, number> = {
+  minimal: 1024,
   low: 2048,
   medium: 8192,
   high: 24576,
@@ -273,7 +274,8 @@ const GEMINI_THINKING_BUDGETS: Record<string, number> = {
   max: 32768,
 };
 
-const GEMINI_THINKING_LEVELS: Record<string, 'LOW' | 'MEDIUM' | 'HIGH'> = {
+const GEMINI_THINKING_LEVELS: Record<string, 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH'> = {
+  minimal: 'MINIMAL',
   low: 'LOW',
   medium: 'MEDIUM',
   high: 'HIGH',
@@ -296,7 +298,7 @@ function buildGeminiThinkingConfig(model: string, limits?: AdapterLimits): Recor
   } else if (limits?.reasoningEffort) {
     if (isGemini3OrNewer(model)) {
       const level = GEMINI_THINKING_LEVELS[limits.reasoningEffort];
-      if (level) thinkingConfig.thinkingLevel = level;
+      if (level) thinkingConfig.thinkingLevel = level === 'MINIMAL' && !/flash/i.test(model) ? 'LOW' : level;
     } else {
       const budget = GEMINI_THINKING_BUDGETS[limits.reasoningEffort];
       if (budget !== undefined) thinkingConfig.thinkingBudget = budget;
