@@ -1,0 +1,22 @@
+[
+  {
+    "dataset": "swebench-verified",
+    "agent": "calliope",
+    "model": "google/gemini-3.1-pro-preview",
+    "job_name": "swebench50-v3194-gemini31pro-medium",
+    "concurrency": 4,
+    "limit": 50,
+    "effort": "medium"
+  },
+  {
+    "dataset": "swebench-verified",
+    "agent": "calliope",
+    "model": "google/gemini-3.1-pro-preview",
+    "job_name": "swebench50-v3194-council",
+    "concurrency": 4,
+    "limit": 50,
+    "effort": "medium",
+    "verify_model": "openai/gpt-5.4",
+    "escalate_model": "anthropic/claude-opus-4-6"
+  }
+]
