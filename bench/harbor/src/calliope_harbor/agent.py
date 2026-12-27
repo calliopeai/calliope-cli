@@ -239,11 +239,17 @@ class CalliopeAgent(BaseInstalledAgent):
             version_spec = f"@{self._version}" if self._version else "@latest"
             install_target = shlex.quote(f"{_PACKAGE_NAME}{version_spec}")
 
+        nvm_snippet = nvm_node_install_snippet(_NODE_MAJOR)
         await self.exec_as_agent(
             environment,
             command=(
                 "set -euo pipefail; "
-                f"{nvm_node_install_snippet(_NODE_MAJOR)} && "
+                "for _attempt in 1 2 3; do "
+                f"({nvm_snippet}) && break || "
+                "{ [ \"$_attempt\" -eq 3 ] && exit 1; sleep $((_attempt * 3)); }; "
+                "done; "
+                'export NVM_DIR="$HOME/.nvm"; '
+                '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"; '
                 f"npm install -g {install_target} && "
                 "calliope --version"
             ),

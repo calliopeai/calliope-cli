@@ -197,6 +197,21 @@ class FacilityTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(any("routers" in c and "delete" in c and "calliope-bench-runner-router" in c for c in calls))
 
+    def test_shipped_matrix_presets_validate_in_dry_run(self):
+        matrices_dir = Path(__file__).resolve().parents[1] / "matrices"
+        preset_files = sorted(matrices_dir.glob("*.json"))
+        self.assertGreaterEqual(len(preset_files), 3)
+        with tempfile.TemporaryDirectory() as td:
+            for preset in preset_files:
+                specs = json.loads(preset.read_text(encoding="utf-8"))
+                self.assertIsInstance(specs, list)
+                self.assertGreater(len(specs), 0)
+                rc = facility.main(
+                    ["--provider", "gcp", "--dry-run", "matrix", str(preset), "--out-dir", td, "--reset-between"],
+                    run=lambda argv, *, input_text=None, check=True: facility.ExecResult(list(argv), 0, "", ""),
+                )
+                self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

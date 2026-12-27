@@ -1,0 +1,35 @@
+[
+  {
+    "dataset": "terminal-bench@2.0",
+    "agent": "calliope",
+    "model": "google/gemini-3.1-pro-preview",
+    "job_name": "tb2-full89-v3194-gemini31pro-medium",
+    "concurrency": 4,
+    "effort": "medium"
+  },
+  {
+    "dataset": "terminal-bench@2.0",
+    "agent": "calliope",
+    "model": "openai/gpt-5.4",
+    "job_name": "tb2-full89-v3194-gpt54",
+    "concurrency": 4
+  },
+  {
+    "dataset": "terminal-bench@2.0",
+    "agent": "calliope",
+    "model": "anthropic/claude-opus-4-6",
+    "job_name": "tb2-full89-v3194-opus46",
+    "concurrency": 4,
+    "effort": "medium"
+  },
+  {
+    "dataset": "terminal-bench@2.0",
+    "agent": "calliope",
+    "model": "google/gemini-3.1-pro-preview",
+    "job_name": "tb2-full89-v3194-council",
+    "concurrency": 4,
+    "effort": "medium",
+    "verify_model": "openai/gpt-5.4",
+    "escalate_model": "anthropic/claude-opus-4-6"
+  }
+]
