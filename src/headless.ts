@@ -613,9 +613,6 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
           if (Number.isFinite(softSec) && softSec >= 30) {
             return { softClock: { startedAt: clock.started, deadline: clock.started + Math.floor(softSec * 1000) } };
           }
-          if (process.env.CALLIOPE_CONTAINER === '1' || process.env.CALLIOPE_CONTAINER === 'true') {
-            return { softClock: { startedAt: clock.started, deadline: clock.started + 840_000 } };
-          }
           return {};
         })(),
         ...(!options.control ? { parallel: true } : {}),
