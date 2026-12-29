@@ -51,6 +51,8 @@ export interface AdapterLimits { reasoningEffort?: import('../models/index.js').
   onThinking?: (thought: string) => void;
   /** One-shot recovery flag: suppress native thinking on the next request after a pure-thinking length exhaustion. */
   disableThinking?: boolean;
+  /** Stable session key for provider prompt-cache replica routing (e.g. OpenAI prompt_cache_key). */
+  promptCacheKey?: string;
 }
 export interface ProviderAttemptBudget {
   /** Conservative rates used by this native reservation, in USD per million tokens. */

@@ -224,9 +224,9 @@ describe('headless --resume, retry visibility, and soft budget wrap-up', () => {
     cap.restore();
     expect(code).toBe(0);
 
-    // Call 1 had no wrap-up notice; Call 2 received the ephemeral system wrap-up notice.
+    // Call 1 had no wrap-up notice; Call 2 received the ephemeral trailing user wrap-up notice (cache-safe).
     expect(seenPerCall[0]?.some(m => typeof m.content === 'string' && m.content.includes('BUDGET WRAP-UP'))).toBe(false);
-    expect(seenPerCall[1]?.some(m => m.role === 'system' && typeof m.content === 'string' && m.content.includes('BUDGET WRAP-UP'))).toBe(true);
+    expect(seenPerCall[1]?.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('BUDGET WRAP-UP'))).toBe(true);
 
     // Status warning was emitted, and persisted conversation does NOT contain the ephemeral system reminder.
     expect(events.some(e => e.type === 'status' && String((e.data as { message?: string }).message).includes('BUDGET WRAP-UP'))).toBe(true);
@@ -295,7 +295,7 @@ describe('headless --resume, retry visibility, and soft budget wrap-up', () => {
 
     expect(code).toBe(0);
     expect(seenPerCall[2]?.some(m => typeof m.content === 'string' && m.content.includes('LOOP GUARD'))).toBe(false);
-    expect(seenPerCall[3]?.some(m => m.role === 'system' && typeof m.content === 'string' && m.content.includes('LOOP GUARD'))).toBe(true);
+    expect(seenPerCall[3]?.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('LOOP GUARD'))).toBe(true);
     expect(events.some(e => e.type === 'status' && String((e.data as { message?: string }).message).includes('LOOP GUARD'))).toBe(true);
   });
 
