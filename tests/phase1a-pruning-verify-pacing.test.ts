@@ -102,15 +102,17 @@ describe('Phase 1A: tool-output pruning, pre-completion verification gate, and a
       return msgs;
     };
 
+    const smallOpts = { batchStride: 6, minCharsToPrune: 1500, minTotalSavedChars: 0 };
+
     // Under keepRecent + batchStride (8 + 6 = 14): zero pruning.
     const h13 = buildHistory(13);
-    const r13 = pruneStaleToolOutputs(h13);
+    const r13 = pruneStaleToolOutputs(h13, smallOpts);
     expect(r13.prunedCount).toBe(0);
     expect(r13.messages).toBe(h13);
 
     // At 14 tools: first batch of 6 pruned; last 8 kept verbatim; original array unmutated.
     const h14 = buildHistory(14);
-    const r14 = pruneStaleToolOutputs(h14);
+    const r14 = pruneStaleToolOutputs(h14, smallOpts);
     expect(r14.prunedCount).toBe(6);
     expect(r14.savedChars).toBeGreaterThan(10_000);
     expect(String(h14[3]!.content)).not.toContain('[pruned tool output:');
@@ -122,7 +124,7 @@ describe('Phase 1A: tool-output pruning, pre-completion verification gate, and a
 
     // At 18 tools: watermark still 6 (floor((18-8)/6)*6 === 6), so prefix matches r14 byte-for-byte!
     const h18 = buildHistory(18);
-    const r18 = pruneStaleToolOutputs(h18);
+    const r18 = pruneStaleToolOutputs(h18, smallOpts);
     expect(r18.prunedCount).toBe(6);
     expect(r18.messages[3]!.content).toBe(r14.messages[3]!.content);
 
@@ -136,7 +138,7 @@ describe('Phase 1A: tool-output pruning, pre-completion verification gate, and a
         { type: 'image', mediaType: 'image/png', data: 'A'.repeat(4000) },
       ],
     };
-    const rImg = pruneStaleToolOutputs(hImg);
+    const rImg = pruneStaleToolOutputs(hImg, smallOpts);
     expect(Array.isArray(rImg.messages[3]!.content)).toBe(true);
     expect(JSON.stringify(rImg.messages[3]!.content)).toContain('pruned prior image attachment');
     expect(JSON.stringify(rImg.messages[3]!.content)).not.toContain('AAAA');
@@ -307,7 +309,7 @@ describe('Phase 1A: tool-output pruning, pre-completion verification gate, and a
 
       expect(events.filter(e => e.type === 'error')).toEqual([]);
       expect(code).toBe(0);
-      expect(seenMessages[1]!.some(m => m.role === 'system' && String(m.content).includes('[BUDGET WRAP-UP:'))).toBe(true);
+      expect(seenMessages[1]!.some(m => m.role === 'user' && String(m.content).includes('[BUDGET WRAP-UP:'))).toBe(true);
       expect(events.some(e => e.type === 'status' && String(e.data.message).includes('[BUDGET WRAP-UP:'))).toBe(true);
     } finally {
       nowSpy.mockRestore();

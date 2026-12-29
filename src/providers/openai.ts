@@ -468,6 +468,7 @@ async function chatOpenAIResponses(
         input: responsesInput,
         tools: responsesTools.length > 0 ? responsesTools : undefined,
         max_output_tokens: dynamicMaxTokens,
+        ...(limits?.promptCacheKey ? { prompt_cache_key: limits.promptCacheKey } : {}),
         // Keep bounded probes and orchestration turns from spending the entire
         // output budget on hidden reasoning before producing visible output.
         ...(effectiveEffort ? { reasoning: { effort: effectiveEffort } } : {}),
@@ -539,6 +540,7 @@ async function chatOpenAIResponses(
     input: responsesInput,
     tools: responsesTools.length > 0 ? responsesTools : undefined,
     max_output_tokens: dynamicMaxTokens,
+    ...(limits?.promptCacheKey ? { prompt_cache_key: limits.promptCacheKey } : {}),
     ...(effectiveEffort ? { reasoning: { effort: effectiveEffort } } : {}),
   } as unknown;
   const response = await client.responses.create(
@@ -654,9 +656,10 @@ export async function chatOpenAI(
         tools: openaiTools.length > 0 ? openaiTools : undefined,
         // Current OpenAI models reject the deprecated max_tokens name.
         max_completion_tokens: dynamicMaxTokens,
+        ...(limits?.promptCacheKey ? { prompt_cache_key: limits.promptCacheKey } : {}),
         stream: true,
         stream_options: { include_usage: true },
-      }, signal ? { signal } : undefined);
+      } as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming, signal ? { signal } : undefined);
 
       for await (const chunk of stream) {
         if (limits?.retainCompletedResponse) assertChatStreamChunk(chunk, usage);
@@ -723,7 +726,8 @@ export async function chatOpenAI(
     messages: openaiMessages,
     tools: openaiTools.length > 0 ? openaiTools : undefined,
     max_completion_tokens: dynamicMaxTokens,
-  }, signal ? { signal } : undefined);
+    ...(limits?.promptCacheKey ? { prompt_cache_key: limits.promptCacheKey } : {}),
+  } as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming, signal ? { signal } : undefined);
 
   if (limits?.retainCompletedResponse) assertChatTerminalResponse(response);
 

@@ -156,7 +156,7 @@ describe('Phase 2.3: mid-run pivot checkpoint and spec-checklist auto-verify', (
 
       expect(code).toBe(0);
       expect(seen).toHaveLength(5);
-      const firing = seen.map((m, i) => (hasContent(m, PIVOT, 'system') > 0 ? i : -1)).filter(i => i >= 0);
+      const firing = seen.map((m, i) => (hasContent(m, PIVOT, 'user') > 0 ? i : -1)).filter(i => i >= 0);
       expect(firing).toEqual([1]); // the call made at 300s elapsed
       expect(events.some(e => e.type === 'status' && String(e.data.message).includes(PIVOT))).toBe(true);
     });
@@ -168,7 +168,7 @@ describe('Phase 2.3: mid-run pivot checkpoint and spec-checklist auto-verify', (
       await run();
 
       expect(hasContent(seen[0]!, PIVOT)).toBe(0);
-      expect(hasContent(seen[1]!, PIVOT, 'system')).toBe(1);
+      expect(hasContent(seen[1]!, PIVOT, 'user')).toBe(1);
     });
 
     it('does not fire on a run shorter than 120s even past 50% elapsed', async () => {

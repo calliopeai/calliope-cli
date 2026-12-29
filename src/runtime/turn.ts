@@ -349,28 +349,32 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
   let autoVerifyUsed = false;
   let councilVerifyUsed = false;
   let midRunPivotUsed = false;
+  let loopGuardCount = 0;
+  let shellMutated = false;
   const mutatedPathsSinceCheck = new Set<string>();
   const allMutatedPaths = new Set<string>();
   const MUTATING_FILE_TOOLS = new Set(['write_file', 'edit_file']);
-  const VERIFIABLE_FILE_PATTERN = /(?:^|\/)(?:Makefile|GNUmakefile|CMakeLists\.txt|Dockerfile|Justfile|Rakefile|Gemfile|Procfile)$|\.(?:ts|tsx|js|jsx|mjs|cjs|py|pyw|r|R|c|cc|cpp|cxx|h|hh|hpp|go|rs|java|kt|scala|rb|php|pl|sh|bash|zsh|fish|sql|html|htm|css|scss|cob|cbl|f90|f95|ml|mli|v|sv|vhd|zig|nim|lua|el|clj|ex|exs|erl|hs|json|yaml|yml|toml|ini|cfg|conf|xml|gradle|mk|cmake|service|socket)$/i;
   const TRIVIAL_READONLY_SHELL_PATTERN = /^\s*(?:ls|ll|pwd|cat|head|tail|wc|stat|file|which|type|id|whoami|uname|date|echo|printf|true|find|grep|rg|ag|sed\s+-n|awk|git\s+(?:status|diff|log|show|branch))\b/;
-  const isTrivialReadOnlyShell = (command: string): boolean => {
+  const HOUSEKEEPING_SHELL_PATTERN = /^\s*(?:rm|rmdir|mv|cp|mkdir|chmod|chown|touch|ln)\b/;
+  const isNonVerificationShell = (command: string): boolean => {
     const trimmed = command.trim();
     if (!trimmed) return true;
-    if (/[;&|]{1,2}/.test(trimmed) || /\n/.test(trimmed)) return false;
-    return TRIVIAL_READONLY_SHELL_PATTERN.test(trimmed);
+    const segments = trimmed.split(/(?:&&|\|\||;|\n)/).map(s => s.trim()).filter(Boolean);
+    if (!segments.length) return true;
+    return segments.every(seg => TRIVIAL_READONLY_SHELL_PATTERN.test(seg) || HOUSEKEEPING_SHELL_PATTERN.test(seg));
   };
   const recordToolForLoopGuard = (call: ToolCall, result: ToolResult): void => {
     const failed = Boolean(result.isError) || (call.name === 'shell' && /^Exit code [1-9]\d*/.test(result.result));
     if (MUTATING_FILE_TOOLS.has(call.name) && !failed) {
       const targetPath = typeof call.arguments.path === 'string' ? call.arguments.path : '';
-      if (targetPath) allMutatedPaths.add(targetPath);
-      if (targetPath && VERIFIABLE_FILE_PATTERN.test(targetPath)) {
+      if (targetPath) {
+        allMutatedPaths.add(targetPath);
         mutatedPathsSinceCheck.add(targetPath);
       }
     } else if (call.name === 'shell' && !failed) {
       const cmd = typeof call.arguments.command === 'string' ? call.arguments.command : '';
-      if (!isTrivialReadOnlyShell(cmd)) {
+      if (!isNonVerificationShell(cmd)) {
+        shellMutated = true;
         mutatedPathsSinceCheck.clear();
       }
     }
@@ -391,9 +395,13 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     const identicalCount = priorSameSig.length + 1;
     const stuckIdentical = identicalCount >= 3 && (failed || sameOutputAsPrior);
     if (stuckIdentical || consecutiveToolFailures >= 3) {
+      loopGuardCount++;
+      const escalateGuidance = loopGuardCount >= 2
+        ? ' This is a repeated stall — stop patching symptoms, inspect the exact root cause (headers, ABI, flags, or spec requirements) directly, or switch to a fundamentally simpler approach.'
+        : '';
       pendingLoopGuardNotice = stuckIdentical
-        ? `[LOOP GUARD: You ran the exact same ${call.name} call ${identicalCount} times without new progress. Stop repeating it and try a different approach.]`
-        : `[LOOP GUARD: ${consecutiveToolFailures} consecutive tool/command failures. Step back, read the exact error output carefully, and switch to a different strategy instead of retrying the same pattern.]`;
+        ? `[LOOP GUARD: You ran the exact same ${call.name} call ${identicalCount} times without new progress. Stop repeating it and try a different approach.${escalateGuidance}]`
+        : `[LOOP GUARD: ${consecutiveToolFailures} consecutive tool/command failures. Step back, read the exact error output carefully, and switch to a different strategy instead of retrying the same pattern.${escalateGuidance}]`;
       if (options.adaptiveEffort && options.reasoningEffort === undefined) {
         escalateEffortOnce = true;
       }
@@ -404,7 +412,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     }
   };
   const resolveAdaptiveEffort = (provider: LLMProvider, model: string): ReasoningEffort | undefined => {
-    if (provider !== 'anthropic' && !(provider === 'openai' && requiresResponsesAPI(model))) return undefined;
+    if (provider !== 'anthropic' && provider !== 'google' && !(provider === 'openai' && requiresResponsesAPI(model))) return undefined;
     const discovered = getDiscoveredModels(provider)?.find(m => m.id === model || m.aliases?.includes(model));
     const supported = discovered?.reasoningEfforts;
     if (!supported?.length) return undefined;
@@ -426,7 +434,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
     if (options.adaptiveEffort && options.reasoningEffort === undefined) {
       escalateEffortOnce = true;
     }
-    return `[MID-RUN CHECKPOINT: ~${Math.round(remainingMs / 1000)}s remaining (~50% of time budget used). Pause briefly to verify your approach is converging: if a build, algorithm, or debug path is stalling, pivot to a simpler/faster strategy now and verify incrementally against the task spec.]`;
+    return `[MID-RUN CHECKPOINT: ~50% of time budget used. Pause briefly to verify your approach is converging: if a build, algorithm, or debug path is stalling, pivot to a simpler/faster strategy now and verify incrementally against the task spec.]`;
   };
   const computeSoftBudgetNotice = (): string | undefined => {
     if (!options.softBudgetWarning) return undefined;
@@ -437,20 +445,20 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
       const remainingMs = clock.deadline - Date.now();
       const thresholdMs = Math.min(180_000, Math.max(20_000, totalMs * 0.15));
       if (remainingMs > 2_000 && remainingMs <= thresholdMs) {
-        reasons.push(`~${Math.max(1, Math.round(remainingMs / 1000))}s remaining`);
+        reasons.push('time budget nearly exhausted');
       }
     }
     if (options.maxCostPerRun !== undefined && options.maxCostPerRun > 0 && totals.cost > 0) {
       const remainingUsd = options.maxCostPerRun - totals.cost;
       if (remainingUsd > 0 && remainingUsd <= options.maxCostPerRun * 0.2) {
-        reasons.push(`~$${remainingUsd.toFixed(2)} budget remaining`);
+        reasons.push('cost budget nearly exhausted');
       }
     }
     if (Number.isFinite(limit) && limit >= 4 && (limit - iterations) <= 1) {
-      reasons.push(`${Math.max(0, limit - iterations + 1)} iteration(s) remaining`);
+      reasons.push('iteration limit nearly reached');
     }
     if (!reasons.length) return undefined;
-    return `[BUDGET WRAP-UP: ${reasons.join(', ')}. Stop exploratory searches now, finish your current edit or a single fast verification check, and output a clear final summary of what is done and anything remaining.]`;
+    return `[BUDGET WRAP-UP: ${reasons.join(', ')}. Stop exploratory searches now, leave your best verified artifact on disk instead of starting a long sweep, run one fast verification check, and output a clear final summary.]`;
   };
   // Parallel tools can finish together: serialize snapshots and copy each boundary now.
   let checkpointTail = Promise.resolve();
@@ -682,6 +690,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
         }
       } } : {}),
       reasoningEffort: extra.reasoningEffort ?? options.reasoningEffort,
+      promptCacheKey: options.sessionId,
       ...(paidFallback ? { maxProviderRetries: 0 } : options.maxProviderRetries !== undefined ? { maxProviderRetries: options.maxProviderRetries } : {}),
       selectionMode: origin.provider === 'auto' ? 'auto' : 'explicit',
       onThinking: stream ? options.onThinking : undefined,
@@ -1009,17 +1018,20 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
           }
         }
         const midRunPivot = computeMidRunPivotNotice();
+        // Append dynamic notices as trailing user messages rather than system messages so
+        // providers (Google systemInstruction, Anthropic system[]) never hoist them to position 0
+        // and invalidate the cached prompt prefix.
         const ephemeralNotices: Message[] = [];
-        if (activeWrapUpNotice) ephemeralNotices.push({ role: 'system', content: activeWrapUpNotice });
+        if (activeWrapUpNotice) ephemeralNotices.push({ role: 'user', content: activeWrapUpNotice });
         else if (midRunPivot) {
           await hostCallback('onWarning', () => options.onWarning?.(midRunPivot));
-          ephemeralNotices.push({ role: 'system', content: midRunPivot });
+          ephemeralNotices.push({ role: 'user', content: midRunPivot });
         }
         if (pendingLoopGuardNotice) {
           const loopMsg = pendingLoopGuardNotice;
           pendingLoopGuardNotice = undefined;
           await hostCallback('onWarning', () => options.onWarning?.(loopMsg));
-          ephemeralNotices.push({ role: 'system', content: loopMsg });
+          ephemeralNotices.push({ role: 'user', content: loopMsg });
         }
         const normalizeMessagesForCrossProvider = (msgs: Message[]): Message[] =>
           msgs.map(m => {
@@ -1032,7 +1044,11 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
             delete copy.providerMetadata;
             return copy;
           });
-        const baseOutboundMessages = options.pruneStaleToolOutputs && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState
+        const activeContextLimit = getModelContextLimit(currentRequest.provider, currentRequest.model);
+        const estimatedMessageChars = currentRequest.messages.reduce((sum, m) =>
+          sum + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content).length), 0);
+        const underContextPressure = estimatedMessageChars >= activeContextLimit * 4 * 0.65;
+        const baseOutboundMessages = options.pruneStaleToolOutputs && underContextPressure && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState
           ? pruneStaleToolOutputs(currentRequest.messages).messages
           : currentRequest.messages;
         const effectiveRequest = turnEscalatedTarget
@@ -1202,7 +1218,7 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
               await hostCallback('onWarning', () => options.onWarning?.(nudge));
               messages.current.push({
                 role: 'user',
-                content: `[Verification Check] You modified ${files} without running a passing build or test verification command after your last edit. Before giving your final response:\n1. Re-read the original task requirements line-by-line (exact file paths, CLI flags, output formats, exit codes, and any performance/runtime constraints).\n2. Run a concrete end-to-end and edge-case verification command (e.g. pytest, npm test, make, or executing your script/binary on realistic & boundary inputs — not just a syntax check) and confirm non-empty passing output.\n3. Fix any discrepancy before finalizing.`,
+                content: `[Verification Check] You modified ${files} without running a passing build or test verification command after your last edit. Before giving your final response:\n1. Re-read the original task requirements line-by-line (exact file paths, CLI flags, output formats, units, numeric bounds, exit codes, and any performance/runtime constraints).\n2. Re-open and inspect your final persisted output file(s) from disk to verify shape, schema, sign/physical sanity, and exact values — not just in-memory variables or syntax checks.\n3. Run a concrete end-to-end and edge-case verification check against every quantitative constraint in the prompt and confirm non-empty passing output.\n4. Fix any discrepancy before finalizing.`,
               });
               await checkpoint('active');
               await hostCallback('onIterationEnd', () => options.onIterationEnd?.(iterations));
@@ -1210,15 +1226,21 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
             }
           }
           if (!truncated && !empty && !options.completionCheck && options.verifyModel &&
-              !councilVerifyUsed && allMutatedPaths.size > 0 && !activeWrapUpNotice &&
+              !councilVerifyUsed && (allMutatedPaths.size > 0 || shellMutated) && !activeWrapUpNotice &&
               iterations < limit && !guard && !retainProviderResponse && !retainProviderRequest && !options.retainRuntimeState) {
             councilVerifyUsed = true;
-            const verifier = options.verifyModel;
+            const verifierCandidates = [
+              options.verifyModel,
+              ...(options.escalateModel && (options.escalateModel.provider !== options.verifyModel.provider || options.escalateModel.model !== options.verifyModel.model)
+                ? [options.escalateModel]
+                : []),
+            ];
             const recentToolEvidence = messages.current
               .filter(m => m.role === 'tool')
               .slice(-4)
               .map((m, idx) => `Tool result #${idx + 1}:\n${typeof m.content === 'string' ? m.content.slice(0, 1500) : JSON.stringify(m.content).slice(0, 1500)}`)
               .join('\n\n');
+            const mutatedSummary = allMutatedPaths.size > 0 ? [...allMutatedPaths].join(', ') : '(workspace modified via shell)';
             const reviewMessages: Message[] = [
               {
                 role: 'system',
@@ -1226,18 +1248,28 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
               },
               {
                 role: 'user',
-                content: `Original task:\n${options.prompt}\n\nModified files: ${[...allMutatedPaths].join(', ')}\n\nRecent tool outputs:\n${recentToolEvidence || '(none)'}\n\nWorker final summary:\n${response.content}`,
+                content: `Original task:\n${options.prompt}\n\nModified files: ${mutatedSummary}\n\nRecent tool outputs:\n${recentToolEvidence || '(none)'}\n\nWorker final summary:\n${response.content}`,
               },
             ];
-            try {
-              const review = await request(
-                { provider: verifier.provider, model: verifier.model, messages: reviewMessages, tools: [], route: undefined },
-                {},
-                false,
-                providerOperation('primary', primaryOperation.id),
-                true,
-              );
-              const verdictText = (review.content || '').trim();
+            let reviewResult: { verifier: { provider: LLMProvider; model: string }; content: string } | undefined;
+            for (const verifier of verifierCandidates) {
+              try {
+                const review = await request(
+                  { provider: verifier.provider, model: verifier.model, messages: reviewMessages, tools: [], route: undefined },
+                  {},
+                  false,
+                  providerOperation('primary', primaryOperation.id),
+                  true,
+                );
+                reviewResult = { verifier, content: (review.content || '').trim() };
+                break;
+              } catch (verifyErr) {
+                const msg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
+                await hostCallback('onWarning', () => options.onWarning?.(`[COUNCIL VERIFY] ${verifier.provider}/${verifier.model} call failed (${msg.slice(0, 120)}); ${verifierCandidates.length > 1 ? 'trying fallback verifier.' : 'proceeding with primary completion.'}`));
+              }
+            }
+            if (reviewResult) {
+              const { verifier, content: verdictText } = reviewResult;
               if (/^FAIL\b/i.test(verdictText)) {
                 const feedback = verdictText.replace(/^FAIL\s*:?\s*/i, '').trim() || 'Independent verifier flagged incomplete work.';
                 await hostCallback('onWarning', () => options.onWarning?.(`[COUNCIL VERIFY] ${verifier.provider}/${verifier.model} flagged defect: ${feedback.slice(0, 180)}`));
@@ -1250,9 +1282,6 @@ async function executeTurn(options: TurnOptions,guard?:ExecutionGuard,recovered?
                 continue;
               }
               await hostCallback('onWarning', () => options.onWarning?.(`[COUNCIL VERIFY] ${verifier.provider}/${verifier.model} approved completion.`));
-            } catch (verifyErr) {
-              const msg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
-              await hostCallback('onWarning', () => options.onWarning?.(`[COUNCIL VERIFY] Review call failed (${msg.slice(0, 120)}); proceeding with primary completion.`));
             }
           }
           if (!truncated && !empty && options.completionCheck) {

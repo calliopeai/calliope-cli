@@ -134,7 +134,7 @@ function stderrText(): string {
 describe('headless budget halt', () => {
   it('emits a stable status event for a durable safety branch before an allowed write', async () => {
     mockChat.mockResolvedValueOnce({ ...toolResponse(), toolCalls: [{ id: 'write', name: 'write_file', arguments: { path: 'toy.txt', content: 'toy' } }] })
-      .mockResolvedValueOnce(finalResponse());
+      .mockResolvedValue(finalResponse());
     mockExecuteTool.mockResolvedValue({ toolCallId: 'write', result: 'ok', isError: false });
     expect(await runHeadless({ prompt: 'go', provider: 'anthropic', outputMode: 'json', cwd: CWD })).toBe(0);
     const output = vi.mocked(process.stdout.write).mock.calls.map(call => String(call[0])).join('').trim().split('\n').map(line => JSON.parse(line));

@@ -127,19 +127,25 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     : undefined;
   const effort = suppressThinking ? undefined : resolveDefaultAnthropicEffort(model, limits);
 
-  // Convert to Anthropic format
-  const anthropicMessages = chatMessages.map(m => {
+  // Convert to Anthropic format, merging consecutive tool results into a single user message
+  const anthropicMessages: Anthropic.MessageParam[] = [];
+  for (const m of chatMessages) {
     if (m.role === 'tool') {
-      return {
-        role: 'user' as const,
-        content: [{
-          type: 'tool_result' as const,
-          tool_use_id: m.toolCallId || '',
-          content: typeof m.content === 'string'
-            ? m.content
-            : toAnthropicContent(m.content) as Anthropic.ToolResultBlockParam['content'],
-        }],
+      const toolResultBlock: Anthropic.ToolResultBlockParam = {
+        type: 'tool_result' as const,
+        tool_use_id: m.toolCallId || '',
+        content: typeof m.content === 'string'
+          ? m.content
+          : toAnthropicContent(m.content) as Anthropic.ToolResultBlockParam['content'],
       };
+      const prev = anthropicMessages[anthropicMessages.length - 1];
+      if (prev && prev.role === 'user' && Array.isArray(prev.content) && prev.content.length > 0 &&
+          (prev.content[0] as { type?: string }).type === 'tool_result') {
+        prev.content.push(toolResultBlock);
+      } else {
+        anthropicMessages.push({ role: 'user' as const, content: [toolResultBlock] });
+      }
+      continue;
     }
 
     const savedThinking = thinking ? extractAnthropicThinkingBlocks(m) : [];
@@ -147,7 +153,7 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     if (m.toolCalls && m.toolCalls.length > 0) {
       const textContent = typeof m.content === 'string' ? m.content :
         (Array.isArray(m.content) ? m.content.filter(b => b.type === 'text').map(b => (b as TextContent).text).join('\n') : '');
-      return {
+      anthropicMessages.push({
         role: 'assistant' as const,
         content: [
           ...savedThinking,
@@ -159,33 +165,36 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
             input: tc.arguments,
           })),
         ],
-      };
+      });
+      continue;
     }
 
     // Handle multi-modal content for user messages
     if (m.role === 'user' && Array.isArray(m.content)) {
-      return {
+      anthropicMessages.push({
         role: 'user' as const,
         content: toAnthropicContent(m.content),
-      };
+      });
+      continue;
     }
 
     const content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
     if (m.role === 'assistant' && savedThinking.length > 0) {
-      return {
+      anthropicMessages.push({
         role: 'assistant' as const,
         content: [
           ...savedThinking,
           ...(content ? [{ type: 'text' as const, text: content }] : []),
         ],
-      };
+      });
+      continue;
     }
-    return {
+    anthropicMessages.push({
       role: m.role as 'user' | 'assistant',
       // Anthropic requires non-empty content for all non-final messages
       content: content || '(continued)',
-    };
-  });
+    });
+  }
 
   // Enable Anthropic prompt caching on real multi-tool/long-prompt sessions
   // (Anthropic requires >=1024 tokens for cache breakpoints to activate, and
@@ -213,9 +222,11 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
     ...(enablePromptCache && idx === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {}),
   } as Anthropic.Tool));
 
-  // Rolling prompt-cache breakpoint on the last user/tool message in multi-turn conversations
+  // Rolling prompt-cache breakpoints on the last and penultimate user/tool messages
+  // (uses all 4 Anthropic breakpoints: system + last tool + penultimate user + last user)
   if (enablePromptCache && anthropicMessages.length >= 2) {
-    for (let i = anthropicMessages.length - 1; i >= 0; i--) {
+    let placed = 0;
+    for (let i = anthropicMessages.length - 1; i >= 0 && placed < 2; i--) {
       const msg = anthropicMessages[i]!;
       if (msg.role !== 'user') continue;
       if (typeof msg.content === 'string') {
@@ -226,7 +237,7 @@ function prepareAnthropicRequest(messages:Message[],tools:Tool[],model:string,st
           (last as { cache_control?: { type: 'ephemeral' } }).cache_control = { type: 'ephemeral' };
         }
       }
-      break;
+      placed++;
     }
   }
 
