@@ -1167,6 +1167,15 @@ const DEFAULT_CONTEXT_LIMITS: Record<string, number> = {
   'meta.llama3': 128000,
   'mistral.mistral-large': 128000,
   'cohere.command-r': 128000,
+  // Modern open frontier models (FrontierHarness / Baseten / OpenRouter / vLLM)
+  'glm-5': 200000,
+  'glm-4': 128000,
+  'kimi-k': 256000,
+  'deepseek-v4': 256000,
+  'deepseek-v3': 128000,
+  'deepseek-r1': 128000,
+  'muse-spark': 256000,
+  'minimax-m': 200000,
 };
 
 const SORTED_CONTEXT_LIMITS: Array<[string, number]> = Object.entries(DEFAULT_CONTEXT_LIMITS)
@@ -1193,7 +1202,9 @@ export function getModelContextLimit(provider: LLMProvider, modelId: string): nu
     }
   }
 
-  // Ultimate fallback
+  // Ultimate fallback (respect optional operator override for custom proxy models)
+  const envCtx = Number(process.env.CALLIOPE_CONTEXT_LIMIT);
+  if (Number.isFinite(envCtx) && envCtx >= 4096) return Math.floor(envCtx);
   return 32000;
 }
 
@@ -1221,6 +1232,14 @@ const DEFAULT_MAX_OUTPUT: Record<string, number> = {
   'gemini-1.5': 8192,
   'amazon.ergo': 131072,
   'amazon/ergo': 131072,
+  'glm-5': 131072,
+  'kimi-k': 131072,
+  'deepseek-v4': 131072,
+  'deepseek-v3': 65536,
+  'deepseek-r1': 65536,
+  'muse-spark': 131072,
+  'qwen3': 65536,
+  'minimax-m': 65536,
 };
 
 const SORTED_MAX_OUTPUT: Array<[string, number]> = Object.entries(DEFAULT_MAX_OUTPUT)
@@ -1244,5 +1263,7 @@ export function getModelMaxOutput(provider: LLMProvider, modelId: string): numbe
       return limit;
     }
   }
+  const envOut = Number(process.env.CALLIOPE_MAX_OUTPUT_TOKENS);
+  if (Number.isFinite(envOut) && envOut >= 1024) return Math.floor(envOut);
   return 8192;
 }
