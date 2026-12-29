@@ -1320,26 +1320,36 @@ async function executeShell(command: string, cwd: string, timeout: number, onOut
       if (settled) return;
       settled = true;
       if (exitDrainTimer) clearTimeout(exitDrainTimer);
-      try {
-        if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGTERM');
-        else proc.kill('SIGTERM');
-      } catch {
-        try { proc.kill('SIGTERM'); } catch { /* already dead */ }
-      }
-      const killTimer = setTimeout(() => {
+      const sendSignal = (sig: NodeJS.Signals) => {
         try {
-          if (detachedProcess && proc.pid) process.kill(-proc.pid, 'SIGKILL');
-          else proc.kill('SIGKILL');
-        } catch { /* already dead */ }
+          if (detachedProcess && proc.pid) process.kill(-proc.pid, sig);
+          else proc.kill(sig);
+        } catch {
+          try { proc.kill(sig); } catch { /* already dead */ }
+        }
+      };
+      sendSignal('SIGTERM');
+      let finishedReject = false;
+      const finalizeReject = () => {
+        if (finishedReject) return;
+        finishedReject = true;
+        clearTimeout(killTimer);
+        clearTimeout(reapTimer);
+        const partialOut = stdoutBuf.render().slice(-4000);
+        const partialErr = stderrBuf.render().slice(-2000);
+        const partialParts: string[] = [];
+        if (partialOut.trim()) partialParts.push(`Partial stdout (tail):\n${partialOut}`);
+        if (partialErr.trim()) partialParts.push(`Partial stderr (tail):\n${partialErr}`);
+        const partialSuffix = partialParts.length ? `\n\n${partialParts.join('\n\n')}` : '';
+        reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands; if building/installing, use a higher timeout_ms and parallel jobs)${partialSuffix}`));
+      };
+      proc.once('close', finalizeReject);
+      const killTimer = setTimeout(() => {
+        sendSignal('SIGKILL');
       }, 2000);
-      killTimer.unref?.();
-      const partialOut = stdoutBuf.render().slice(-4000);
-      const partialErr = stderrBuf.render().slice(-2000);
-      const partialParts: string[] = [];
-      if (partialOut.trim()) partialParts.push(`Partial stdout (tail):\n${partialOut}`);
-      if (partialErr.trim()) partialParts.push(`Partial stderr (tail):\n${partialErr}`);
-      const partialSuffix = partialParts.length ? `\n\n${partialParts.join('\n\n')}` : '';
-      reject(new Error(`Command timed out after ${Math.round(timeout / 1000)}s (pass shell timeout_ms up to 600000 for longer commands)${partialSuffix}`));
+      // Guarantee rejection after SIGKILL even if a grandchild holds stdio open,
+      // while giving dpkg/compilers time to be reaped before returning control.
+      const reapTimer = setTimeout(finalizeReject, 2300);
     }, timeout);
 
     proc.on('exit', (code) => {

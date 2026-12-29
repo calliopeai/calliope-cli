@@ -18,10 +18,12 @@ export interface ToolPruningOptions {
   keepRecentTools?: number;
   /** Maximum number of most-recent inline image blocks in tool messages to keep verbatim (default: 2). */
   keepRecentImages?: number;
-  /** Prune older eligible tool messages in batches of this size for cache stability (default: 6). */
+  /** Prune older eligible tool messages in batches of this size for cache stability (default: 40). */
   batchStride?: number;
-  /** Minimum character length for a text tool result to be pruned (default: 1500). */
+  /** Minimum character length for a text tool result to be pruned (default: 12000). */
   minCharsToPrune?: number;
+  /** Minimum total characters saved before mutating the message prefix (default: 40000). */
+  minTotalSavedChars?: number;
   /** Number of leading and trailing lines retained in pruned stubs (default: 4). */
   keepEdgeLines?: number;
 }
@@ -34,8 +36,9 @@ export interface ToolPruningResult {
 
 const DEFAULT_KEEP_RECENT = 8;
 const DEFAULT_KEEP_RECENT_IMAGES = 2;
-const DEFAULT_BATCH_STRIDE = 6;
-const DEFAULT_MIN_CHARS = 1500;
+const DEFAULT_BATCH_STRIDE = 40;
+const DEFAULT_MIN_CHARS = 12000;
+const DEFAULT_MIN_TOTAL_SAVED_CHARS = 40000;
 const DEFAULT_KEEP_EDGE_LINES = 4;
 const MAX_EDGE_CHARS = 320;
 
@@ -126,6 +129,7 @@ export function pruneStaleToolOutputs(
   const keepRecentImages = Math.max(0, opts.keepRecentImages ?? DEFAULT_KEEP_RECENT_IMAGES);
   const batchStride = Math.max(1, opts.batchStride ?? DEFAULT_BATCH_STRIDE);
   const minChars = Math.max(256, opts.minCharsToPrune ?? DEFAULT_MIN_CHARS);
+  const minTotalSavedChars = Math.max(0, opts.minTotalSavedChars ?? DEFAULT_MIN_TOTAL_SAVED_CHARS);
   const keepEdgeLines = Math.max(1, opts.keepEdgeLines ?? DEFAULT_KEEP_EDGE_LINES);
 
   const toolIndices: number[] = [];
@@ -185,6 +189,10 @@ export function pruneStaleToolOutputs(
       if (!indicesToPrune.has(idx)) prunedCount++;
       savedChars += msgSaved;
     }
+  }
+
+  if (savedChars < minTotalSavedChars) {
+    return { messages, prunedCount: 0, savedChars: 0 };
   }
 
   return {

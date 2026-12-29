@@ -177,6 +177,7 @@ export async function chat(
     throw new ExecutionLimitError('invalid','A bounded provider call requires a positive integer output limit.');
   const limits:AdapterLimits = { maxOutputTokens, bounded, reasoningEffort: options?.reasoningEffort,
     ...(options?.disableThinking ? { disableThinking: true } : {}),
+    ...(options?.promptCacheKey ? { promptCacheKey: options.promptCacheKey } : {}),
     ...(options?.onThinking ? { onThinking: options.onThinking } : {}),
     ...(responseWriter ? { retainCompletedResponse: true } : {}) };
   const attemptBudget = options?.attemptBudget;
