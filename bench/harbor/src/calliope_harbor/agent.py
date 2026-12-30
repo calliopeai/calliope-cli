@@ -240,22 +240,22 @@ class CalliopeAgent(BaseInstalledAgent):
             install_target = shlex.quote(f"{_PACKAGE_NAME}{version_spec}")
 
         nvm_snippet = nvm_node_install_snippet(_NODE_MAJOR)
-        # Prefer direct official Node 24 tarball install into /usr/local (fast and
-        # immune to raw.githubusercontent.com / nvm flakiness), falling back to nvm.
+        # Prefer direct official Node 24 .tar.gz install into /usr/local (fast, needs no
+        # xz-utils, and immune to raw.githubusercontent.com / nvm flakiness), falling back to nvm.
         direct_node_install = (
-            'if ! command -v node >/dev/null 2>&1 || '
+            'if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1 || '
             '[ "$(node -p "parseInt(process.versions.node,10)" 2>/dev/null || echo 0)" -lt 20 ]; then '
             '  _arch="$(uname -m)"; '
             '  case "$_arch" in x86_64|amd64) _narch="x64";; aarch64|arm64) _narch="arm64";; *) _narch="";; esac; '
             '  if [ -n "$_narch" ] && command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then '
             '    (curl --retry 5 --retry-delay 2 -fsSL '
-            '"https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-${_narch}.tar.xz" '
-            '| tar -xJ -C /usr/local --strip-components=1 2>/dev/null && '
+            '"https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-${_narch}.tar.gz" '
+            '| tar -xz -C /usr/local --strip-components=1 2>/dev/null && '
             'export PATH="/usr/local/bin:$PATH") || true; '
             '  fi; '
             'fi; '
             'export PATH="/usr/local/bin:$PATH"; '
-            'if ! command -v node >/dev/null 2>&1 || '
+            'if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1 || '
             '[ "$(node -p "parseInt(process.versions.node,10)" 2>/dev/null || echo 0)" -lt 20 ]; then '
             '  for _attempt in 1 2 3; do '
             f'    ({nvm_snippet}) && break || '
