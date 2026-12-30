@@ -507,14 +507,18 @@ async function getOpenAIModels(): Promise<ModelInfo[]> {
   const family = (id: string) => id.replace(/-\d{4}-\d{2}-\d{2}$/, '');
   const familyCreated = new Map<string, number>();
   for (const model of response.data) familyCreated.set(family(model.id), Math.max(familyCreated.get(family(model.id)) ?? -Infinity, model.created * 1000));
+  const customBaseUrl = Boolean(config.getBaseUrl('openai'));
   return response.data
     .filter(model =>
-      isCompatibleModel(model.id, 'openai') && (
-        model.id.includes('gpt') ||
-        model.id.startsWith('o1') ||
-        model.id.startsWith('o3') ||
-        model.id.startsWith('o4') ||
-        model.id.startsWith('gpt-5')
+      model.id === '*' || (
+        isCompatibleModel(model.id, 'openai') && (
+          customBaseUrl ||
+          model.id.includes('gpt') ||
+          model.id.startsWith('o1') ||
+          model.id.startsWith('o3') ||
+          model.id.startsWith('o4') ||
+          model.id.startsWith('gpt-5')
+        )
       )
     )
     .sort((a, b) => releaseOrder(familyCreated.get(family(a.id))!, familyCreated.get(family(b.id))!, a.id, b.id)) // Newest first
