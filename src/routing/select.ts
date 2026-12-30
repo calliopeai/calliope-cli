@@ -174,8 +174,10 @@ export async function selectRoute(request: RoutingRequest): Promise<RoutingDecis
     if (target.key !== providerTarget(provider).key || (evidence === 'live' && !getDiscoveredModels(provider))) {
       exclude(provider, 'configuration-changed-during-discovery'); continue;
     }
+    const matchesPreferred = (m: ModelInfo, pref: string): boolean =>
+      m.id === pref || Boolean(m.aliases?.includes(pref)) || m.id === '*';
     for (const model of models) {
-      if (preferredModel && model.id !== preferredModel && !model.aliases?.includes(preferredModel)) continue;
+      if (preferredModel && !matchesPreferred(model, preferredModel)) continue;
       if(pool&&!pinnedModel&&(!explicit||pool.some(t=>t.provider===provider))&&!smartTargetMatches(pool,provider,model)){exclude(provider,'outside-smart-pool',model.id);continue;}
       let reviewedEfforts: ModelInfo['reasoningEfforts'];
       if (needs.reasoningEffort !== undefined) {
@@ -212,7 +214,7 @@ export async function selectRoute(request: RoutingRequest): Promise<RoutingDecis
         latencyMs: health?.latencyMs ?? null, errorRate: health?.errorRate ?? null, score,
         reason: `${needs.reasoningEffort !== undefined ? (reviewedEfforts ? 'reviewed reasoning effort ' : 'live reasoning effort ') + needs.reasoningEffort + '; ' : ''}capability ${support.toFixed(2)}, health ${healthScore.toFixed(2)}, latency ${latencyScore.toFixed(2)}, cost ${estimatedCost === null ? 'unknown' : estimatedCost.toFixed(6) + ' USD estimated'}${health?.quarantine.active ? '; explicit quarantine recovery' : ''}` });
     }
-    if (preferredModel && !models.some(model => model.id === preferredModel || model.aliases?.includes(preferredModel))) exclude(provider, 'model-not-in-live-discovery', preferredModel);
+    if (preferredModel && !models.some(model => matchesPreferred(model, preferredModel))) exclude(provider, 'model-not-in-live-discovery', preferredModel);
   }
   if (request.signal?.aborted) { decision.status = 'cancelled'; decision.reason = 'Routing cancelled before inference.'; return decision; }
   if (overall.aborted) { decision.reason = 'Model discovery exceeded the routing deadline; no inference was sent.'; return decision; }
