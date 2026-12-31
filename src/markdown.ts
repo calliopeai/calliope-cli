@@ -142,6 +142,84 @@ function highlightCode(code: string, language: string): string {
   return result;
 }
 
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
+
+function visibleLength(str: string): number {
+  return str.replace(ANSI_RE, '').length;
+}
+
+/**
+ * Format inline markdown spans (code, bold, italic, links) without heavy background pills.
+ */
+function formatInline(line: string): string {
+  let formattedLine = line;
+
+  // Inline code — subtle foreground accent, no loud background pill
+  formattedLine = formattedLine.replace(/`([^`]+)`/g, `${getPaletteColor('accent')}$1${COLORS.reset}`);
+
+  // Bold
+  formattedLine = formattedLine.replace(/\*\*([^*]+)\*\*/g, `${COLORS.bold}$1${COLORS.reset}`);
+  formattedLine = formattedLine.replace(/__([^_]+)__/g, `${COLORS.bold}$1${COLORS.reset}`);
+
+  // Italic
+  formattedLine = formattedLine.replace(/\*([^*]+)\*/g, `${COLORS.italic}$1${COLORS.reset}`);
+  formattedLine = formattedLine.replace(/_([^_]+)_/g, `${COLORS.italic}$1${COLORS.reset}`);
+
+  // Links [text](url)
+  formattedLine = formattedLine.replace(/\[([^\]]+)\]\(([^)]+)\)/g, `${COLORS.underline}${getPaletteColor('primary')}$1${COLORS.reset}${COLORS.dim} ($2)${COLORS.reset}`);
+
+  return formattedLine;
+}
+
+function isTableRow(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.indexOf('|', 1) !== -1;
+}
+
+function isTableSeparator(line: string): boolean {
+  if (!isTableRow(line)) return false;
+  const cells = parseTableRow(line);
+  return cells.length > 0 && cells.every(cell => /^:?-{2,}:?$/.test(cell));
+}
+
+function parseTableRow(line: string): string[] {
+  return line.trim().slice(1, -1).split('|').map(cell => cell.trim());
+}
+
+function renderTable(tableLines: string[]): string[] {
+  const rows = tableLines.map(parseTableRow);
+  const hasSeparator = tableLines.length >= 2 && isTableSeparator(tableLines[1]!);
+  const dataRows = hasSeparator ? [rows[0]!, ...rows.slice(2)] : rows;
+  const colCount = Math.max(...dataRows.map(r => r.length));
+
+  const formattedRows = dataRows.map((row, rowIdx) =>
+    Array.from({ length: colCount }, (_, colIdx) => {
+      const raw = row[colIdx] ?? '';
+      return rowIdx === 0 && hasSeparator
+        ? `${COLORS.bold}${formatInline(raw)}${COLORS.reset}`
+        : formatInline(raw);
+    }),
+  );
+
+  const widths = Array.from({ length: colCount }, (_, colIdx) =>
+    Math.max(1, ...formattedRows.map(row => visibleLength(row[colIdx]!))),
+  );
+
+  const padCell = (cell: string, width: number) => {
+    const pad = Math.max(0, width - visibleLength(cell));
+    return cell + ' '.repeat(pad);
+  };
+
+  const out: string[] = [];
+  formattedRows.forEach((row, rowIdx) => {
+    out.push(row.map((cell, colIdx) => padCell(cell, widths[colIdx]!)).join('  '));
+    if (rowIdx === 0 && hasSeparator) {
+      out.push(`${COLORS.dim}${widths.map(w => '─'.repeat(w)).join('  ')}${COLORS.reset}`);
+    }
+  });
+  return out;
+}
+
 /**
  * Render markdown to ANSI terminal output
  */
@@ -152,18 +230,21 @@ export function renderMarkdown(text: string): string {
   let codeBlockLang = '';
   let codeBlockContent: string[] = [];
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+
     // Code block handling
     if (line.startsWith('```')) {
       if (inCodeBlock) {
         // End of code block - render it
         const code = codeBlockContent.join('\n');
         const highlighted = highlightCode(code, codeBlockLang);
-        result.push(`${getPaletteColor('selection')}${getPaletteColor('text')}  ${codeBlockLang || 'code'}  ${COLORS.reset}`);
+        if (codeBlockLang) {
+          result.push(`${COLORS.dim}${codeBlockLang}${COLORS.reset}`);
+        }
         for (const codeLine of highlighted.split('\n')) {
           result.push(`${COLORS.dim}│${COLORS.reset} ${codeLine}`);
         }
-        result.push(`${COLORS.dim}╰${'─'.repeat(40)}${COLORS.reset}`);
         inCodeBlock = false;
         codeBlockContent = [];
         codeBlockLang = '';
@@ -180,17 +261,30 @@ export function renderMarkdown(text: string): string {
       continue;
     }
 
+    // Markdown pipe table (header + separator + body rows)
+    if (isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
+      const tableLines: string[] = [line, lines[i + 1]!];
+      let j = i + 2;
+      while (j < lines.length && isTableRow(lines[j]!)) {
+        tableLines.push(lines[j]!);
+        j++;
+      }
+      result.push(...renderTable(tableLines));
+      i = j - 1;
+      continue;
+    }
+
     // Headers
     if (line.startsWith('### ')) {
-      result.push(`${COLORS.bold}${getPaletteColor('primary')}${line.slice(4)}${COLORS.reset}`);
+      result.push(`${COLORS.bold}${getPaletteColor('primary')}${formatInline(line.slice(4))}${COLORS.reset}`);
       continue;
     }
     if (line.startsWith('## ')) {
-      result.push(`${COLORS.bold}${getPaletteColor('primary')}${line.slice(3)}${COLORS.reset}`);
+      result.push(`${COLORS.bold}${getPaletteColor('primary')}${formatInline(line.slice(3))}${COLORS.reset}`);
       continue;
     }
     if (line.startsWith('# ')) {
-      result.push(`${COLORS.bold}${getPaletteColor('primary')}${COLORS.underline}${line.slice(2)}${COLORS.reset}`);
+      result.push(`${COLORS.bold}${getPaletteColor('primary')}${COLORS.underline}${formatInline(line.slice(2))}${COLORS.reset}`);
       continue;
     }
 
@@ -202,7 +296,7 @@ export function renderMarkdown(text: string): string {
 
     // Blockquote
     if (line.startsWith('> ')) {
-      result.push(`${COLORS.dim}│${COLORS.reset} ${COLORS.italic}${line.slice(2)}${COLORS.reset}`);
+      result.push(`${COLORS.dim}│${COLORS.reset} ${COLORS.italic}${formatInline(line.slice(2))}${COLORS.reset}`);
       continue;
     }
 
@@ -210,42 +304,27 @@ export function renderMarkdown(text: string): string {
     if (/^[\s]*[-*+]\s/.test(line)) {
       const indent = line.match(/^(\s*)/)?.[1] || '';
       const content = line.replace(/^[\s]*[-*+]\s/, '');
-      result.push(`${indent}${getPaletteColor('primary')}•${COLORS.reset} ${content}`);
+      result.push(`${indent}${getPaletteColor('primary')}•${COLORS.reset} ${formatInline(content)}`);
       continue;
     }
     if (/^[\s]*\d+\.\s/.test(line)) {
       const match = line.match(/^(\s*)(\d+)\.\s(.*)$/);
       if (match) {
-        result.push(`${match[1]}${getPaletteColor('primary')}${match[2]}.${COLORS.reset} ${match[3]}`);
+        result.push(`${match[1]}${getPaletteColor('primary')}${match[2]}.${COLORS.reset} ${formatInline(match[3]!)}`);
         continue;
       }
     }
 
-    // Inline formatting
-    let formattedLine = line;
-
-    // Inline code
-    formattedLine = formattedLine.replace(/`([^`]+)`/g, `${getPaletteColor('selection')}${getPaletteColor('text')} $1 ${COLORS.reset}`);
-
-    // Bold
-    formattedLine = formattedLine.replace(/\*\*([^*]+)\*\*/g, `${COLORS.bold}$1${COLORS.reset}`);
-    formattedLine = formattedLine.replace(/__([^_]+)__/g, `${COLORS.bold}$1${COLORS.reset}`);
-
-    // Italic
-    formattedLine = formattedLine.replace(/\*([^*]+)\*/g, `${COLORS.italic}$1${COLORS.reset}`);
-    formattedLine = formattedLine.replace(/_([^_]+)_/g, `${COLORS.italic}$1${COLORS.reset}`);
-
-    // Links [text](url)
-    formattedLine = formattedLine.replace(/\[([^\]]+)\]\(([^)]+)\)/g, `${COLORS.underline}${getPaletteColor('primary')}$1${COLORS.reset}${COLORS.dim} ($2)${COLORS.reset}`);
-
-    result.push(formattedLine);
+    result.push(formatInline(line));
   }
 
   // Handle unclosed code block
   if (inCodeBlock && codeBlockContent.length > 0) {
     const code = codeBlockContent.join('\n');
     const highlighted = highlightCode(code, codeBlockLang);
-    result.push(`${getPaletteColor('selection')}${getPaletteColor('text')}  ${codeBlockLang || 'code'}  ${COLORS.reset}`);
+    if (codeBlockLang) {
+      result.push(`${COLORS.dim}${codeBlockLang}${COLORS.reset}`);
+    }
     for (const codeLine of highlighted.split('\n')) {
       result.push(`${COLORS.dim}│${COLORS.reset} ${codeLine}`);
     }
