@@ -230,22 +230,22 @@ const config = new Conf<CalliopeConfig>({
 // ---------------------------------------------------------------------------
 
 const PROVIDER_ENV: Record<string, { apiKey?: string | string[]; baseUrl?: string; region?: string[]; profile?: string; project?: string[] }> = {
-  anthropic: { apiKey: 'ANTHROPIC_API_KEY', baseUrl: 'ANTHROPIC_BASE_URL' },
   google: { apiKey: ['GOOGLE_API_KEY', 'GEMINI_API_KEY'], baseUrl: 'GOOGLE_GEMINI_BASE_URL', region: ['GOOGLE_CLOUD_LOCATION', 'VERTEX_LOCATION'], project: ['GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT'] },
   openai: { apiKey: 'OPENAI_API_KEY', baseUrl: 'OPENAI_BASE_URL' },
-  together: { apiKey: 'TOGETHER_API_KEY' },
-  openrouter: { apiKey: 'OPENROUTER_API_KEY' },
-  groq: { apiKey: 'GROQ_API_KEY' },
-  fireworks: { apiKey: 'FIREWORKS_API_KEY' },
-  mistral: { apiKey: 'MISTRAL_API_KEY' },
-  ollama: { baseUrl: 'OLLAMA_BASE_URL' },
-  ai21: { apiKey: 'AI21_API_KEY' },
-  huggingface: { apiKey: 'HUGGINGFACE_API_KEY' },
-  deepseek: { apiKey: 'DEEPSEEK_API_KEY', baseUrl: 'DEEPSEEK_BASE_URL' },
   xai: { apiKey: 'XAI_API_KEY', baseUrl: 'XAI_BASE_URL' },
-  cerebras: { apiKey: 'CEREBRAS_API_KEY', baseUrl: 'CEREBRAS_BASE_URL' },
+  anthropic: { apiKey: 'ANTHROPIC_API_KEY', baseUrl: 'ANTHROPIC_BASE_URL' },
+  ollama: { baseUrl: 'OLLAMA_BASE_URL' },
   bedrock: { apiKey: 'BEDROCK_API_KEY', baseUrl: 'BEDROCK_BASE_URL', region: ['AWS_REGION', 'AWS_DEFAULT_REGION'], profile: 'AWS_PROFILE' },
+  cerebras: { apiKey: 'CEREBRAS_API_KEY', baseUrl: 'CEREBRAS_BASE_URL' },
+  deepseek: { apiKey: 'DEEPSEEK_API_KEY', baseUrl: 'DEEPSEEK_BASE_URL' },
+  fireworks: { apiKey: 'FIREWORKS_API_KEY' },
+  groq: { apiKey: 'GROQ_API_KEY' },
+  huggingface: { apiKey: 'HUGGINGFACE_API_KEY' },
+  mistral: { apiKey: 'MISTRAL_API_KEY' },
   'openai-compat': { apiKey: 'OPENAI_COMPAT_API_KEY', baseUrl: 'OPENAI_COMPAT_BASE_URL' },
+  openrouter: { apiKey: 'OPENROUTER_API_KEY' },
+  together: { apiKey: 'TOGETHER_API_KEY' },
+  ai21: { apiKey: 'AI21_API_KEY' },
 };
 
 /** Adapter identities come from the credential registry; model IDs remain discovered. */
@@ -432,24 +432,24 @@ export function resetConfig(): void {
 export function getConfiguredProviders(): LLMProvider[] {
   const providers: LLMProvider[] = [];
 
-  if (getProviderCred('anthropic').apiKey) providers.push('anthropic');
   if (getProviderCred('google').apiKey) providers.push('google');
   if (getProviderCred('openai').accessMethod === 'chatgpt' || getProviderCred('openai').apiKey) providers.push('openai');
-  if (getProviderCred('together').apiKey) providers.push('together');
-  if (getProviderCred('openrouter').apiKey) providers.push('openrouter');
-  if (getProviderCred('groq').apiKey) providers.push('groq');
-  if (getProviderCred('fireworks').apiKey) providers.push('fireworks');
-  if (getProviderCred('mistral').apiKey) providers.push('mistral');
-  if (getProviderCred('ollama').baseUrl) providers.push('ollama');
-  if (getProviderCred('huggingface').apiKey) providers.push('huggingface');
-  if (getProviderCred('deepseek').apiKey) providers.push('deepseek');
   if (getProviderCred('xai').apiKey) providers.push('xai');
-  if (getProviderCred('cerebras').apiKey) providers.push('cerebras');
+  if (getProviderCred('anthropic').apiKey) providers.push('anthropic');
+  if (getProviderCred('ollama').baseUrl) providers.push('ollama');
   const bedrock = getProviderCred('bedrock');
   if (bedrock.apiKey || bedrock.baseUrl || bedrock.profile || process.env.AWS_ACCESS_KEY_ID ||
       process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI || process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ||
       process.env.AWS_ROLE_ARN && process.env.AWS_WEB_IDENTITY_TOKEN_FILE) providers.push('bedrock');
+  if (getProviderCred('cerebras').apiKey) providers.push('cerebras');
+  if (getProviderCred('deepseek').apiKey) providers.push('deepseek');
+  if (getProviderCred('fireworks').apiKey) providers.push('fireworks');
+  if (getProviderCred('groq').apiKey) providers.push('groq');
+  if (getProviderCred('huggingface').apiKey) providers.push('huggingface');
+  if (getProviderCred('mistral').apiKey) providers.push('mistral');
   if (getProviderCred('openai-compat').baseUrl) providers.push('openai-compat');
+  if (getProviderCred('openrouter').apiKey) providers.push('openrouter');
+  if (getProviderCred('together').apiKey) providers.push('together');
 
   return providers;
 }
