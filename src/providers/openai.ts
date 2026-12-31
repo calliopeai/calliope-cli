@@ -415,6 +415,15 @@ export function responsesOutputText(items: ResponsesOutputItem[]): string {
 // Provider Implementations
 // ============================================================================
 
+const DEFAULT_OPENAI_TIMEOUT_MS = 180_000;
+
+export function resolveOpenAIRequestTimeoutMs(): number {
+  const raw = process.env.CALLIOPE_OPENAI_TIMEOUT_MS;
+  if (!raw) return DEFAULT_OPENAI_TIMEOUT_MS;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 5_000 ? parsed : DEFAULT_OPENAI_TIMEOUT_MS;
+}
+
 /**
  * Chat with OpenAI using the Responses API (for o3, o4-mini, etc.)
  */
@@ -430,7 +439,13 @@ async function chatOpenAIResponses(
   if (!apiKey) throw new Error('OpenAI API key not configured');
 
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
-  const client = new OpenAI({ apiKey, baseURL: config.getBaseUrl('openai'), ...(framing ? { fetch: framing.fetch } : {}), ...(limits?.bounded ? { maxRetries: 0 } : {}) });
+  const client = new OpenAI({
+    apiKey,
+    baseURL: config.getBaseUrl('openai'),
+    timeout: resolveOpenAIRequestTimeoutMs(),
+    maxRetries: 0,
+    ...(framing ? { fetch: framing.fetch } : {}),
+  });
   const responsesInput = toResponsesInput(messages);
   const responsesTools = toResponsesTools(tools);
 
@@ -586,7 +601,13 @@ export async function chatOpenAI(
   if (!apiKey) throw new Error('OpenAI API key not configured');
 
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
-  const client = new OpenAI({ apiKey, baseURL: config.getBaseUrl('openai'), ...(framing ? { fetch: framing.fetch } : {}), ...(limits?.bounded ? { maxRetries: 0 } : {}) });
+  const client = new OpenAI({
+    apiKey,
+    baseURL: config.getBaseUrl('openai'),
+    timeout: resolveOpenAIRequestTimeoutMs(),
+    maxRetries: 0,
+    ...(framing ? { fetch: framing.fetch } : {}),
+  });
   const openaiMessages = toOpenAIMessages(messages);
   const openaiTools = toOpenAITools(tools);
 
