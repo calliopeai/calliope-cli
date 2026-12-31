@@ -88,9 +88,10 @@ describe('renderMarkdown', () => {
       expect(result).toContain('italic');
     });
 
-    it('should render inline code with backticks', () => {
+    it('should render inline code with backticks using accent color (no background pill)', () => {
       const result = renderMarkdown('Use `console.log` for debugging');
-      expect(result).toContain(getPaletteColor('selection'));
+      expect(result).toContain(getPaletteColor('accent'));
+      expect(result).not.toContain(getPaletteColor('selection'));
       expect(result).toContain('console.log');
       expect(result).toContain(colors.reset);
     });
@@ -107,8 +108,30 @@ describe('renderMarkdown', () => {
     it('should handle multiple inline formats in one line', () => {
       const result = renderMarkdown('**bold** and `code` and *italic*');
       expect(result).toContain(colors.bold);
-      expect(result).toContain(getPaletteColor('selection'));
+      expect(result).toContain(getPaletteColor('accent'));
       expect(result).toContain(colors.italic);
+    });
+
+    it('should render inline formatting inside lists and headers', () => {
+      const list = renderMarkdown('1. What is **already cloned** in `brain/`');
+      expect(list).toContain(colors.bold);
+      expect(list).toContain(getPaletteColor('accent'));
+      expect(list).not.toContain('**');
+      expect(list).not.toContain('`');
+
+      const header = renderMarkdown('## Repos in **ConflictHQ**');
+      expect(header).not.toContain('**');
+      expect(header).toContain('ConflictHQ');
+    });
+
+    it('should render markdown pipe tables cleanly without raw pipes', () => {
+      const table = renderMarkdown('| Artifact | Status |\n|---|---|\n| **brain** | `present` |');
+      expect(table).not.toContain('|');
+      expect(table).toContain('Artifact');
+      expect(table).toContain('Status');
+      expect(table).toContain('brain');
+      expect(table).toContain('present');
+      expect(table).toContain('─');
     });
   });
 
@@ -211,11 +234,8 @@ describe('renderMarkdown', () => {
       const input = '```\nhello world\n```';
       const result = renderMarkdown(input);
       expect(result).toContain('hello world');
-      // Code block header with default label
-      expect(result).toContain('code');
-      // Bottom border
-      expect(result).toContain('\u2570');
-      expect(result).toContain('\u2500'.repeat(40));
+      expect(result).toContain('\u2502');
+      expect(result).not.toContain(getPaletteColor('selection'));
     });
 
     it('should render a code block with language label', () => {
@@ -273,8 +293,8 @@ describe('renderMarkdown', () => {
     it('should handle empty code blocks', () => {
       const input = '```\n```';
       const result = renderMarkdown(input);
-      // Should still render the code block structure
-      expect(result).toContain('code');
+      // Should still render the code block gutter cleanly
+      expect(result).toContain('\u2502');
     });
 
     it('should handle unclosed code blocks gracefully', () => {

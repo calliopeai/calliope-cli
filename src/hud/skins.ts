@@ -81,7 +81,7 @@ const CALLIOPE_BANNER = [
 export const SKINS: Record<string, Skin> = {
   clean: {
     name: 'clean',
-    description: 'Default Calliope look — rounded borders, standard banner',
+    description: 'Default Calliope look — borderless prose, calm minimal chrome',
     banner: {
       art: CALLIOPE_BANNER,
       tagline: 'Multi-Model AI Agent CLI',
@@ -90,7 +90,7 @@ export const SKINS: Record<string, Skin> = {
     borders: { style: 'rounded' },
     decorations: {
       promptPrefix: '\u27E9 ',
-      assistantPrefix: '\u2727 ',
+      assistantPrefix: '\u25CF ',
       toolPrefix: '\u256D\u2500 ',
       toolSuffix: '\u2570\u2500 ',
       separator: '\u2500',
