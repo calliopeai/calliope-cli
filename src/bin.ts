@@ -806,22 +806,23 @@ ${bold('OPTIONS')}
 
 ${bold('ENVIRONMENT VARIABLES')}
   Used as fallbacks when a provider is not configured via the setup wizard:
-  ANTHROPIC_API_KEY     Anthropic Claude API key
   GOOGLE_API_KEY        Google Gemini API key
   OPENAI_API_KEY        OpenAI API key
-  OPENROUTER_API_KEY    OpenRouter API key
-  TOGETHER_API_KEY      Together AI API key
-  GROQ_API_KEY          Groq API key
-  MISTRAL_API_KEY       Mistral AI API key
-  HUGGINGFACE_API_KEY   HuggingFace API key
-  DEEPSEEK_API_KEY      DeepSeek API key
-  XAI_API_KEY           xAI API key
-  CEREBRAS_API_KEY      Cerebras API key
+  XAI_API_KEY           xAI Grok API key
+  ANTHROPIC_API_KEY     Anthropic Claude API key
   OLLAMA_BASE_URL       Ollama server URL (default: localhost:11434)
   BEDROCK_BASE_URL      AWS Bedrock gateway/proxy URL
   BEDROCK_API_KEY       AWS Bedrock gateway API key (if required)
+  CEREBRAS_API_KEY      Cerebras API key
+  DEEPSEEK_API_KEY      DeepSeek API key
+  FIREWORKS_API_KEY     Fireworks AI API key
+  GROQ_API_KEY          Groq API key
+  HUGGINGFACE_API_KEY   HuggingFace API key
+  MISTRAL_API_KEY       Mistral AI API key
   OPENAI_COMPAT_BASE_URL   Generic OpenAI-compatible server URL (e.g. http://localhost:1234/v1)
   OPENAI_COMPAT_API_KEY    API key for the OpenAI-compatible server (if required)
+  OPENROUTER_API_KEY    OpenRouter API key
+  TOGETHER_API_KEY      Together AI API key
 
   Variables load from, in priority order: the environment itself, then allowed
   credentials/preferences from trusted-project .env and cli.env files, then

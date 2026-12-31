@@ -38,21 +38,21 @@ export async function runSetup(force = false): Promise<boolean> {
 
   // Check for existing environment variables
   const envProviders: LLMProvider[] = [];
-  if (process.env.ANTHROPIC_API_KEY) envProviders.push('anthropic');
-  if (process.env.GOOGLE_API_KEY) envProviders.push('google');
+  if (process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY) envProviders.push('google');
   if (process.env.OPENAI_API_KEY) envProviders.push('openai');
-  if (process.env.TOGETHER_API_KEY) envProviders.push('together');
-  if (process.env.OPENROUTER_API_KEY) envProviders.push('openrouter');
-  if (process.env.GROQ_API_KEY) envProviders.push('groq');
-  if (process.env.FIREWORKS_API_KEY) envProviders.push('fireworks');
-  if (process.env.MISTRAL_API_KEY) envProviders.push('mistral');
-  if (process.env.OLLAMA_BASE_URL) envProviders.push('ollama');
-  if (process.env.HUGGINGFACE_API_KEY) envProviders.push('huggingface');
-  if (process.env.DEEPSEEK_API_KEY) envProviders.push('deepseek');
   if (process.env.XAI_API_KEY) envProviders.push('xai');
-  if (process.env.CEREBRAS_API_KEY) envProviders.push('cerebras');
+  if (process.env.ANTHROPIC_API_KEY) envProviders.push('anthropic');
+  if (process.env.OLLAMA_BASE_URL) envProviders.push('ollama');
   if (process.env.BEDROCK_API_KEY || process.env.BEDROCK_BASE_URL) envProviders.push('bedrock');
+  if (process.env.CEREBRAS_API_KEY) envProviders.push('cerebras');
+  if (process.env.DEEPSEEK_API_KEY) envProviders.push('deepseek');
+  if (process.env.FIREWORKS_API_KEY) envProviders.push('fireworks');
+  if (process.env.GROQ_API_KEY) envProviders.push('groq');
+  if (process.env.HUGGINGFACE_API_KEY) envProviders.push('huggingface');
+  if (process.env.MISTRAL_API_KEY) envProviders.push('mistral');
   if (process.env.OPENAI_COMPAT_BASE_URL) envProviders.push('openai-compat');
+  if (process.env.OPENROUTER_API_KEY) envProviders.push('openrouter');
+  if (process.env.TOGETHER_API_KEY) envProviders.push('together');
 
   if (envProviders.length > 0) {
     console.log(paletteColorize(`  Found API keys in environment: ${envProviders.join(', ')}`, 'success'));
@@ -63,24 +63,24 @@ export async function runSetup(force = false): Promise<boolean> {
   const providerChoice = await select({
     message: 'Which AI provider would you like to use?',
     choices: [
-      { value: 'anthropic', name: 'Anthropic Claude (Recommended)', description: 'Claude 4 Sonnet - best for coding' },
-      { value: 'google', name: 'Google Gemini', description: 'Gemini 2.0 Flash - fast and capable' },
-      { value: 'openai', name: 'OpenAI GPT', description: 'GPT-4o - versatile' },
+      { value: 'google', name: 'Google Gemini', description: 'Gemini frontier and fast coding models' },
+      { value: 'openai', name: 'OpenAI', description: 'GPT and Codex reasoning models' },
+      { value: 'xai', name: 'xAI Grok', description: 'Grok models with tool calling' },
+      { value: 'anthropic', name: 'Anthropic Claude', description: 'Claude models' },
+      { value: 'ollama', name: 'Ollama (Local)', description: 'Run models locally - no API key needed' },
+      { value: 'bedrock', name: 'AWS Bedrock', description: 'AWS Bedrock via gateway/proxy or native IAM' },
+      { value: 'cerebras', name: 'Cerebras', description: 'Very fast open model inference' },
+      { value: 'deepseek', name: 'DeepSeek', description: 'Reasoning and coding models' },
+      { value: 'fireworks', name: 'Fireworks AI', description: 'Fast open source model inference' },
+      { value: 'groq', name: 'Groq', description: 'Ultra-fast inference' },
+      { value: 'huggingface', name: 'HuggingFace', description: 'Open source model inference' },
+      { value: 'mistral', name: 'Mistral AI', description: 'Mistral Large - European AI' },
+      { value: 'openai-compat', name: 'Generic OpenAI-compatible server', description: 'Any server with OpenAI API: AnythingLLM, LocalAI, Jan, LM Studio, vLLM' },
       { value: 'openrouter', name: 'OpenRouter', description: 'Access multiple models via one API' },
       { value: 'together', name: 'Together AI', description: 'Open source models (Llama, Mixtral)' },
-      { value: 'groq', name: 'Groq', description: 'Ultra-fast inference' },
-      { value: 'fireworks', name: 'Fireworks AI', description: 'Fast open source model inference' },
-      { value: 'mistral', name: 'Mistral AI', description: 'Mistral Large - European AI' },
-      { value: 'ollama', name: 'Ollama (Local)', description: 'Run models locally - no API key needed' },
-      { value: 'bedrock', name: 'AWS Bedrock', description: 'AWS Bedrock via gateway/proxy' },
-      { value: 'openai-compat', name: 'Generic OpenAI-compatible server', description: 'Any server with OpenAI API: AnythingLLM, LocalAI, Jan, LM Studio, vLLM' },
-      { value: 'huggingface', name: 'HuggingFace', description: 'Open source model inference' },
-      { value: 'deepseek', name: 'DeepSeek', description: 'Reasoning and coding models' },
-      { value: 'xai', name: 'xAI', description: 'Grok models with tool calling' },
-      { value: 'cerebras', name: 'Cerebras', description: 'Very fast open model inference' },
       { value: 'auto', name: 'Auto (use first available)', description: 'Automatically select based on available keys' },
     ],
-    default: (envProviders[0] || 'anthropic') as any,
+    ...(envProviders[0] ? { default: envProviders[0] as any } : {}),
   });
 
   config.set('defaultProvider', providerChoice as LLMProvider);
@@ -137,15 +137,18 @@ export async function runSetup(force = false): Promise<boolean> {
     console.log(c(`  You'll need an API key for ${providerChoice}.`, 'dim'));
 
     const apiKeyUrls: Record<string, string> = {
-      anthropic: 'https://console.anthropic.com/settings/keys',
       google: 'https://aistudio.google.com/apikey',
       openai: 'https://platform.openai.com/api-keys',
+      xai: 'https://console.x.ai/',
+      anthropic: 'https://console.anthropic.com/settings/keys',
+      cerebras: 'https://cloud.cerebras.ai/',
+      deepseek: 'https://platform.deepseek.com/api_keys',
+      fireworks: 'https://fireworks.ai/account/api-keys',
+      groq: 'https://console.groq.com/keys',
+      huggingface: 'https://huggingface.co/settings/tokens',
+      mistral: 'https://console.mistral.ai/api-keys',
       openrouter: 'https://openrouter.ai/keys',
       together: 'https://api.together.xyz/settings/api-keys',
-      groq: 'https://console.groq.com/keys',
-      mistral: 'https://console.mistral.ai/api-keys',
-      ai21: 'https://studio.ai21.com/account/api-keys',
-      huggingface: 'https://huggingface.co/settings/tokens',
     };
 
     if (apiKeyUrls[providerChoice]) {
@@ -220,17 +223,18 @@ export async function runSetup(force = false): Promise<boolean> {
  */
 async function configureAdditionalProviders(existingEnvProviders: string[]): Promise<void> {
   const providers = [
-    { id: 'anthropic', name: 'Anthropic Claude', envKey: 'ANTHROPIC_API_KEY' },
     { id: 'google', name: 'Google Gemini', envKey: 'GOOGLE_API_KEY' },
-    { id: 'openai', name: 'OpenAI GPT', envKey: 'OPENAI_API_KEY' },
+    { id: 'openai', name: 'OpenAI', envKey: 'OPENAI_API_KEY' },
+    { id: 'xai', name: 'xAI Grok', envKey: 'XAI_API_KEY' },
+    { id: 'anthropic', name: 'Anthropic Claude', envKey: 'ANTHROPIC_API_KEY' },
+    { id: 'cerebras', name: 'Cerebras', envKey: 'CEREBRAS_API_KEY' },
+    { id: 'deepseek', name: 'DeepSeek', envKey: 'DEEPSEEK_API_KEY' },
+    { id: 'fireworks', name: 'Fireworks AI', envKey: 'FIREWORKS_API_KEY' },
+    { id: 'groq', name: 'Groq', envKey: 'GROQ_API_KEY' },
+    { id: 'huggingface', name: 'HuggingFace', envKey: 'HUGGINGFACE_API_KEY' },
+    { id: 'mistral', name: 'Mistral AI', envKey: 'MISTRAL_API_KEY' },
     { id: 'openrouter', name: 'OpenRouter', envKey: 'OPENROUTER_API_KEY' },
     { id: 'together', name: 'Together AI', envKey: 'TOGETHER_API_KEY' },
-    { id: 'groq', name: 'Groq', envKey: 'GROQ_API_KEY' },
-    { id: 'mistral', name: 'Mistral AI', envKey: 'MISTRAL_API_KEY' },
-    { id: 'huggingface', name: 'HuggingFace', envKey: 'HUGGINGFACE_API_KEY' },
-    { id: 'deepseek', name: 'DeepSeek', envKey: 'DEEPSEEK_API_KEY' },
-    { id: 'xai', name: 'xAI', envKey: 'XAI_API_KEY' },
-    { id: 'cerebras', name: 'Cerebras', envKey: 'CEREBRAS_API_KEY' },
   ];
 
   for (const provider of providers) {

@@ -32,12 +32,12 @@ beforeEach(() => {
 afterEach(() => { config.resetConfig(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it('quarantines repeated real adapter failures, skips in auto mode and honors explicit recovery', async () => {
-  config.setProviderCred('xai', { apiKey: 'synthetic-only' });
+  config.setProviderCred('fireworks', { apiKey: 'synthetic-only' });
   vi.stubGlobal('fetch', vi.fn(async () => failure(401)));
   for (let i = 0; i < 3; i++) await expect(chat('deepseek', messages, [], 'discovered-model')).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(snapshot().quarantine).toMatchObject({ active: true, failures: 3, reason: 'authentication' });
-  expect(selectProvider('auto')).toBe('xai');
+  expect(selectProvider('auto')).toBe('fireworks');
   expect(selectProvider('deepseek')).toBe('deepseek');
   vi.stubGlobal('fetch', vi.fn(async () => success()));
   const warning = vi.fn();
