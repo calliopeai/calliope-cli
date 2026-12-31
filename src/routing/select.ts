@@ -174,8 +174,12 @@ export async function selectRoute(request: RoutingRequest): Promise<RoutingDecis
     if (target.key !== providerTarget(provider).key || (evidence === 'live' && !getDiscoveredModels(provider))) {
       exclude(provider, 'configuration-changed-during-discovery'); continue;
     }
+    if (explicit && preferredModel && evidence === 'live' && models.length === 0 && Boolean(config.getBaseUrl(provider))) {
+      models = [{ id: preferredModel }];
+      evidence = 'explicit-unverified';
+    }
     const matchesPreferred = (m: ModelInfo, pref: string): boolean =>
-      m.id === pref || Boolean(m.aliases?.includes(pref)) || m.id === '*';
+      m.id === pref || Boolean(m.aliases?.includes(pref)) || m.id === '*' || m.id.endsWith('/*');
     for (const model of models) {
       if (preferredModel && !matchesPreferred(model, preferredModel)) continue;
       if(pool&&!pinnedModel&&(!explicit||pool.some(t=>t.provider===provider))&&!smartTargetMatches(pool,provider,model)){exclude(provider,'outside-smart-pool',model.id);continue;}
