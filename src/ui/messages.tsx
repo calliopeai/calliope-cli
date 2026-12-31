@@ -9,9 +9,8 @@
 
 import React from 'react';
 import { Box, Text } from 'ink';
-import type { BoxProps } from 'ink';
 import { renderMarkdown } from '../markdown.js';
-import { getCurrentSkin, getInkBorderStyle, getInkColor } from '../hud/api.js';
+import { getCurrentSkin, getInkColor } from '../hud/api.js';
 import type { UIMessage, CollapseSettings } from './types.js';
 
 // ============================================================================
@@ -98,33 +97,14 @@ function MessageItemInner({ msg, collapse }: { msg: UIMessage; collapse?: Collap
       // Render markdown with syntax highlighting (LRU-cached across <Static> remounts)
       const lines = renderMarkdownLinesCached(msg.content);
 
-      const hasBorders = skin.borders.style !== 'none';
-
-      if (hasBorders) {
-        const bStyle = getInkBorderStyle(skin) as BoxProps['borderStyle'];
-        return (
-          <Box flexDirection="column" marginTop={1} marginBottom={1}>
-            <Text color={assistantColor}>{skin.decorations.assistantPrefix}Calliope:</Text>
-            <Box
-              flexDirection="column"
-              borderStyle={bStyle}
-              borderColor={borderColor}
-              paddingX={1}
-            >
-              {lines.map((line, i) => (
-                <Text key={i}>{line}</Text>
-              ))}
-            </Box>
-          </Box>
-        );
-      }
-
       return (
         <Box flexDirection="column" marginTop={1} marginBottom={1}>
-          <Text color={assistantColor}>{skin.decorations.assistantPrefix || '●'} Calliope:</Text>
-          {lines.map((line, i) => (
-            <Text key={i}><Text color={borderColor}>{skin.decorations.separator || '│'}</Text> {line}</Text>
-          ))}
+          <Text color={assistantColor}>{skin.decorations.assistantPrefix || '● '}Calliope</Text>
+          <Box flexDirection="column" paddingLeft={2}>
+            {lines.map((line, i) => (
+              <Text key={i}>{line}</Text>
+            ))}
+          </Box>
         </Box>
       );
     }

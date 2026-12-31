@@ -11,7 +11,6 @@ import { Box, Text } from 'ink';
 import { MODE_CONFIG } from '../types.js';
 import type { LLMProvider, Mode } from '../types.js';
 import { getModelContextLimit } from '../model-detection.js';
-import { Separator } from './components.js';
 import { getInkColor } from '../hud/api.js';
 import { getGitStatus } from '../git-status.js';
 import type { SessionStats } from './types.js';
@@ -90,7 +89,6 @@ function StatusBarInner({
 
   return (
     <Box flexDirection="column">
-      <Separator />
       <Text dimColor wrap="truncate-end">
         {confirmMode
           ? <>{modeConfig.icon} {modeConfig.label}</>
