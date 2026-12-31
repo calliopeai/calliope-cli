@@ -15,7 +15,7 @@ import { interruptCompletedResponse, throwUnverifiedStreamFailure } from './resp
 import { StreamProtocolError } from '../errors.js';
 import type { Message, Tool, LLMResponse, LLMProvider, ToolCall } from '../types.js';
 import { normalizeFinishReason, calculateMaxTokens, debugLog, iterateWithIdleTimeout, type StreamCallback, type AdapterLimits } from './types.js';
-import { toOpenAIMessages, toOpenAITools, parseOpenAIToolCalls } from './openai.js';
+import { toOpenAIMessages, toOpenAITools, parseOpenAIToolCalls, resolveOpenAIRequestTimeoutMs } from './openai.js';
 import { getOllamaFallbackModel } from '../model-detection.js';
 import { openRouterBounds } from './openrouter-bounds.js';
 import {deepSeekReasoning,toDeepSeekMessages} from './deepseek-reasoning.js';
@@ -297,7 +297,13 @@ export async function chatOpenAICompatible(
   // calls observable and cancellable for embedded runtimes and test harnesses
   // that install a scoped fetch implementation after module initialization.
   const framing = limits?.retainCompletedResponse && onToken ? new StreamFramingWitness() : undefined;
-  const client = new OpenAI({ apiKey, baseURL, fetch: framing?.fetch ?? globalThis.fetch, ...(limits?.bounded ? { maxRetries: 0 } : {}) });
+  const client = new OpenAI({
+    apiKey,
+    baseURL,
+    timeout: resolveOpenAIRequestTimeoutMs(),
+    maxRetries: 0,
+    fetch: framing?.fetch ?? globalThis.fetch,
+  });
   const openaiMessages = provider==='deepseek'?toDeepSeekMessages(messages):toOpenAIMessages(messages);
   const openaiTools = toOpenAITools(tools);
 
