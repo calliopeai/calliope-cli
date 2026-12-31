@@ -27,7 +27,7 @@ const automatic = () => ({ provider: 'auto' as const, preferences: { ...preferen
 
 it('selects live models and explains the capability, health, latency and cost evidence', async () => {
   const route = await selectRoute(automatic());
-  expect(route).toMatchObject({ version: 1, status: 'selected', selected: { provider: 'deepseek', model: 'deepseek-live', evidence: 'live', estimatedCost: 0.003 } });
+  expect(route).toMatchObject({ version: 1, status: 'selected', selected: { provider: 'xai', model: 'xai-live', evidence: 'live', estimatedCost: 0.003 } });
   expect(route.reason).toMatch(/capability.*health.*latency.*cost/);
   expect(route.alternatives).toHaveLength(1);
   expect(fetch).toHaveBeenCalledTimes(2);
@@ -172,9 +172,9 @@ it('rejects malformed capability flags, duplicate model identities and overflowi
 });
 
 it('honors stored provider model preferences and disabling optimization preserves configured order', async () => {
-  data.deepseek = [{ id: 'first', pricing: { input: 0, output: 0 } }, { id: 'preferred', pricing: { input: 30, output: 90 } }];
-  config.setProviderCred('deepseek', { model: 'preferred' });
-  expect((await selectRoute({ provider: 'deepseek' })).selected?.model).toBe('preferred');
+  data.xai = [{ id: 'first', pricing: { input: 0, output: 0 } }, { id: 'preferred', pricing: { input: 30, output: 90 } }];
+  config.setProviderCred('xai', { model: 'preferred' });
+  expect((await selectRoute({ provider: 'xai' })).selected?.model).toBe('preferred');
   const route = await selectRoute({ ...automatic(), preferences: { ...automatic().preferences, enabled: false } });
   expect(route.selected?.model).toBe('preferred');
   expect(route.reason).toContain('optimization disabled');
