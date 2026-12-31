@@ -28,21 +28,21 @@ import { openRouterBounds } from './openrouter-bounds.js';
 export function getAvailableProviders(): LLMProvider[] {
   const providers: LLMProvider[] = [];
 
-  if (config.getApiKey('anthropic')) providers.push('anthropic');
   if (config.getApiKey('google') || googleAdcSelected()) providers.push('google');
   if (chatGPTSelected() || config.getApiKey('openai')) providers.push('openai');
+  if (config.getApiKey('xai')) providers.push('xai');
+  if (config.getApiKey('anthropic')) providers.push('anthropic');
+  if (config.getBaseUrl('ollama')) providers.push('ollama');
+  if (config.getApiKey('bedrock') || config.getBaseUrl('bedrock') || process.env.AWS_ACCESS_KEY_ID || process.env.AWS_PROFILE || nativeBedrockConfigured()) providers.push('bedrock');
+  if (config.getApiKey('cerebras')) providers.push('cerebras');
+  if (config.getApiKey('deepseek')) providers.push('deepseek');
+  if (config.getApiKey('fireworks')) providers.push('fireworks');
+  if (config.getApiKey('groq')) providers.push('groq');
+  if (config.getApiKey('huggingface')) providers.push('huggingface');
+  if (config.getApiKey('mistral')) providers.push('mistral');
+  if (config.getBaseUrl('openai-compat')) providers.push('openai-compat');
   if (config.getApiKey('openrouter')) providers.push('openrouter');
   if (config.getApiKey('together')) providers.push('together');
-  if (config.getApiKey('groq')) providers.push('groq');
-  if (config.getApiKey('fireworks')) providers.push('fireworks');
-  if (config.getApiKey('mistral')) providers.push('mistral');
-  if (config.getBaseUrl('ollama')) providers.push('ollama');
-  if (config.getApiKey('huggingface')) providers.push('huggingface');
-  if (config.getBaseUrl('openai-compat')) providers.push('openai-compat');
-  if (config.getApiKey('deepseek')) providers.push('deepseek');
-  if (config.getApiKey('xai')) providers.push('xai');
-  if (config.getApiKey('cerebras')) providers.push('cerebras');
-  if (config.getApiKey('bedrock') || config.getBaseUrl('bedrock') || process.env.AWS_ACCESS_KEY_ID || process.env.AWS_PROFILE || nativeBedrockConfigured()) providers.push('bedrock');
 
   return providers;
 }
@@ -136,8 +136,8 @@ export function selectProvider(preferred: LLMProvider): LLMProvider {
     throw new ProviderUnavailableError(preferred, unavailableMessage(preferred));
   }
 
-  // Auto-select: prefer Anthropic > OpenAI > Google > others
-  const priority: LLMProvider[] = ['anthropic', 'openai', 'google', 'deepseek', 'xai', 'cerebras', 'mistral', 'openrouter', 'together', 'groq', 'fireworks', 'huggingface', 'bedrock', 'ollama', 'openai-compat'];
+  // Auto-select: prefer Google > OpenAI > xAI > Anthropic > other cloud providers (alphabetical) > local fallbacks
+  const priority: LLMProvider[] = ['google', 'openai', 'xai', 'anthropic', 'bedrock', 'cerebras', 'deepseek', 'fireworks', 'groq', 'huggingface', 'mistral', 'openrouter', 'together', 'ollama', 'openai-compat'];
 
   const available = getAvailableProviders();
   for (const p of priority) if (available.includes(p) && !quarantined(p)) return p;

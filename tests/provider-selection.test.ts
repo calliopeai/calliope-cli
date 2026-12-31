@@ -93,15 +93,21 @@ describe('selectProvider — explicit provider without credentials (#217)', () =
 
 describe('selectProvider — auto still falls back (#217)', () => {
   it("'auto' returns the highest-priority configured cloud provider", () => {
-    setProviderCred('google', { apiKey: 'g-key' });
-    // Priority is anthropic > openai > google > …; only google is configured.
-    expect(selectProvider('auto')).toBe('google');
+    setProviderCred('anthropic', { apiKey: 'sk-ant' });
+    // Priority is google > openai > xai > anthropic > …; only anthropic is configured.
+    expect(selectProvider('auto')).toBe('anthropic');
   });
 
-  it("'auto' prefers anthropic over a lower-priority configured provider", () => {
+  it("'auto' prefers google > openai > xai > anthropic over lower-priority configured providers", () => {
     setProviderCred('anthropic', { apiKey: 'sk-ant' });
+    setProviderCred('xai', { apiKey: 'xai-key' });
+    expect(selectProvider('auto')).toBe('xai');
+
+    setProviderCred('openai', { apiKey: 'sk-openai' });
+    expect(selectProvider('auto')).toBe('openai');
+
     setProviderCred('google', { apiKey: 'g-key' });
-    expect(selectProvider('auto')).toBe('anthropic');
+    expect(selectProvider('auto')).toBe('google');
   });
 
   it("'auto' with no cloud keys resolves to the local ollama default, never throws", () => {

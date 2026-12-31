@@ -775,7 +775,7 @@ export async function executeTool(
           const sections: string[] = [];
 
           if (category === 'providers' || category === 'all') {
-            const providers = ['anthropic', 'google', 'openai', 'together', 'openrouter', 'groq', 'fireworks', 'mistral', 'ollama', 'huggingface', 'deepseek', 'xai', 'cerebras', 'bedrock', 'auto'];
+            const providers = ['google', 'openai', 'xai', 'anthropic', 'ollama', 'bedrock', 'cerebras', 'deepseek', 'fireworks', 'groq', 'huggingface', 'mistral', 'openai-compat', 'openrouter', 'together', 'auto'];
             const current = config.get('defaultProvider');
             sections.push('PROVIDERS (defaultProvider):\n' + providers.map(p =>
               `  ${p === current ? '→ ' : '  '}${p}`
