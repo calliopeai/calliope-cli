@@ -302,20 +302,23 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
         ctx.setActivityState({ action: index === 1 ? 'Analyzing request' : 'Processing', target: `iteration ${index}`, startTime: Date.now() });
         ctx.llmMessages.current = summarization.validateMessageHistory(ctx.llmMessages.current);
         // Mode directives are transient; compaction never writes them into history.
+        // Emit as trailing user notices (never role: 'system') so the top-level system
+        // prompt stays byte-immutable across iterations and mode switches — preserving
+        // prompt cache prefixes and Anthropic thinking block signature binding.
         let messages = [...ctx.llmMessages.current];
-        if (ctx.mode === 'plan') messages.push({ role: 'system', content:
-          'You are in PLAN mode: no mutating tools will execute. '
+        if (ctx.mode === 'plan') messages.push({ role: 'user', content:
+          '[MODE: PLAN] You are in PLAN mode: no mutating tools will execute. '
           + 'Read-only tools (read_file, list_files, think, create_plan, ask_question) ARE available — use them. '
           + 'Before proposing any plan, read the files you intend to change and cite file:line for every claim. '
           + 'State explicitly what you verified versus what you assume. '
           + 'A plan produced without reading anything will be marked unverified.' });
-        if (justLeftPlanMode && index === 1) messages.push({ role: 'system', content:
-          'The user has just switched from plan mode to work mode and replied. '
+        if (justLeftPlanMode && index === 1) messages.push({ role: 'user', content:
+          '[MODE: WORK] The user has just switched from plan mode to work mode and replied. '
           + 'Treat their message as approval to execute the plan discussed above. '
           + 'Carry it out now using tools, step by step. '
           + 'Never state that work is done unless you performed it with tool calls in this turn.' });
-        else if (ctx.mode === 'work' && !justLeftPlanMode && index === 1) messages.push({ role: 'system', content:
-          'You are in WORK mode: execute directly. '
+        else if (ctx.mode === 'work' && !justLeftPlanMode && index === 1) messages.push({ role: 'user', content:
+          '[MODE: WORK] You are in WORK mode: execute directly. '
           + 'Read relevant files, make the requested edits, and run verification directly. '
           + 'Do not ask permission or call create_plan unless the user explicitly asks for a plan '
           + 'or you are genuinely blocked by ambiguity with materially different outcomes.' });
