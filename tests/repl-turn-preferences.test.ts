@@ -159,7 +159,7 @@ it('applies the current session mode when a queued turn starts without changing 
   await vi.waitFor(() => expect(controller.input.currentMode).toBe('plan'));
   release!(); await pending;
   expect(requests.map(request => request.model)).toEqual(['deepseek-live', 'xai-live']);
-  expect(requests[1]!.messages.some(message => message.role === 'system' && typeof message.content === 'string' && message.content.includes('PLAN mode: no mutating tools'))).toBe(true);
+  expect(requests[1]!.messages.some(message => message.role === 'user' && typeof message.content === 'string' && message.content.includes('PLAN mode: no mutating tools'))).toBe(true);
 });
 
 it('starts unique sessions, lists them and resumes a validated snapshot after restart', async () => {

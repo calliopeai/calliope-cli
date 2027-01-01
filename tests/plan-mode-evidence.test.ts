@@ -194,7 +194,7 @@ describe('plan mode evidence (#224)', () => {
     (planCtx as { mode: string }).mode = 'plan';
     await runAgentImpl(planCtx, 'plan something');
     const planMessages = chatMock.mock.calls[0][1] as Array<{ role: string; content: string }>;
-    expect(planMessages.some(m => m.role === 'system' && m.content.includes('PLAN mode'))).toBe(true);
+    expect(planMessages.some(m => m.role === 'user' && m.content.includes('PLAN mode'))).toBe(true);
     // The transient instruction must not persist into history
     expect(planCtx.llmMessages.current.some(m => typeof m.content === 'string' && m.content.includes('PLAN mode'))).toBe(false);
 
@@ -203,7 +203,7 @@ describe('plan mode evidence (#224)', () => {
     const hybridCtx = makeCtx();
     await runAgentImpl(hybridCtx, 'do something');
     const hybridMessages = chatMock.mock.calls[0][1] as Array<{ role: string; content: string }>;
-    expect(hybridMessages.some(m => m.role === 'system' && m.content.includes('PLAN mode'))).toBe(false);
+    expect(hybridMessages.some(m => m.role === 'user' && m.content.includes('PLAN mode'))).toBe(false);
   });
 
   it('marks a zero-tool-call plan as unverified', async () => {
