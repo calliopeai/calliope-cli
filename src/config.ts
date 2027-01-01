@@ -99,6 +99,7 @@ export interface CalliopeConfig {
 
   // Session Lifecycle
   sessionLogLimit: number;    // Cap retained ledger entries/runs/failures per session (0 = unlimited)
+  bugReportTelemetry?: 'minimal' | 'standard' | 'full';
 
   // Governance (#189) — audit trail, budget caps, policy hook.
   // Audit run logs are ON by default (local disk, cheap; the audit trail is the point).
@@ -147,6 +148,7 @@ const DEFAULT_CONFIG = {
   sandboxMode: 'auto',
   permissionMode: 'auto',
   sessionLogLimit: 0,  // Unlimited by default; set > 0 to cap retained session log items
+  bugReportTelemetry: 'minimal',
 } satisfies CalliopeConfig;
 
 /**
@@ -213,6 +215,7 @@ const config = new Conf<CalliopeConfig>({
       probeTimeoutMs: { type: 'integer', minimum: 100, maximum: 60000 },
     } },
     sessionLogLimit: { type: 'number', minimum: 0, maximum: 100000 },
+    bugReportTelemetry: { type: 'string', enum: ['minimal', 'standard', 'full'] },
     audit: { type: 'object' },
     budget: { type: 'object' },
     policy: { type: 'object' },
@@ -510,7 +513,7 @@ const SURVIVOR_KEYS = new Set<string>([
   'setupComplete', 'defaultProvider', 'defaultModel', 'providers', 'fleet',
   'maxIterations', 'maxIterationTime', 'autoSaveHistory', 'autoUpgrade',
   'collapseTools', 'toolDisplayLimit', 'diffStyle', 'circuitBreakersEnabled',
-  'sandboxMode', 'permissionMode', 'routing', 'providerHealth', 'sessionLogLimit',
+  'sandboxMode', 'permissionMode', 'routing', 'providerHealth', 'sessionLogLimit', 'bugReportTelemetry',
   // Governance (#189)
   'audit', 'budget', 'policy',
   // Plugin trust (#137)
