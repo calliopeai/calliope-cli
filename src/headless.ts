@@ -757,14 +757,18 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
       onResponse: response => {
         if (!response.toolCalls?.length) emit({ type: 'message', timestamp: now(), data: { role: 'assistant', content: response.content } }, outputMode);
       },
-      // Stream internally on Anthropic adaptive-thinking, OpenAI Responses, Google Gemini,
-      // and OpenRouter so headless runs get full output limits and recover from idle stalls.
+      // Stream internally on Anthropic adaptive-thinking, OpenAI (Responses + Chat Completions),
+      // Google Gemini, and OpenAI-compatible reasoning providers so headless runs get full output
+      // limits and never hit silent non-streaming HTTP/proxy timeouts on long thinking turns.
       // Because `onToken` is a silent no-op (nothing is written until `onResponse`),
       // `onStreamReset` is safe and lets `withRetry` recover from mid-stream network drops.
       ...((resolvedProvider === 'anthropic' && supportsAdaptiveThinking(model || DEFAULT_MODELS.anthropic)) ||
-          (resolvedProvider === 'openai' && requiresResponsesAPI(model || DEFAULT_MODELS.openai)) ||
+          resolvedProvider === 'openai' ||
           resolvedProvider === 'google' ||
-          resolvedProvider === 'openrouter'
+          resolvedProvider === 'openrouter' ||
+          resolvedProvider === 'fireworks' ||
+          resolvedProvider === 'cerebras' ||
+          resolvedProvider === 'openai-compat'
         ? { onToken: () => {}, onStreamReset: () => {} }
         : {}),
       onToolStart: call => emit({ type: 'tool_call', timestamp: now(), data: { id: call.id, name: call.name, arguments: call.arguments } }, outputMode),
