@@ -46,8 +46,10 @@ import { getVersion } from '../version-check.js';
 import {
   GOAL_COMPLETE_MARKER,
   GOAL_REPL_USAGE,
+  extractLastAssistantText,
   formatGoalStartSummary,
   parseGoalCommand,
+  resolveGoalFromLast,
   type GoalRunOptions,
 } from '../goal-mode.js';
 
@@ -791,19 +793,31 @@ Available keys:
         break;
       }
 
+      let goalText = parsed.goal;
+      if (parsed.fromLast) {
+        const lastAssistant =
+          extractLastAssistantText(ctx.llmMessages.current) ??
+          extractLastAssistantText(ctx.messages);
+        if (!lastAssistant) {
+          ctx.addMessage('error', 'No previous assistant response found to convert into a goal.');
+          break;
+        }
+        goalText = resolveGoalFromLast(lastAssistant, parsed.goal);
+      }
+
       ctx.setLoopActive(true);
-      ctx.setLoopPrompt(parsed.goal);
+      ctx.setLoopPrompt(goalText);
       ctx.setLoopMaxIterations(parsed.options.maxRounds);
       ctx.setLoopCompletionPromise(GOAL_COMPLETE_MARKER);
       ctx.setLoopIteration(0);
       ctx.loopCancelledRef.current = false;
 
-      ctx.addMessage('system', formatGoalStartSummary(parsed.goal, parsed.options));
+      ctx.addMessage('system', formatGoalStartSummary(goalText, parsed.options));
 
       if (ctx.runGoal) {
-        ctx.runGoal(parsed.goal, parsed.options);
+        ctx.runGoal(goalText, parsed.options);
       } else {
-        ctx.runLoop(parsed.goal, parsed.options.maxRounds, GOAL_COMPLETE_MARKER);
+        ctx.runLoop(goalText, parsed.options.maxRounds, GOAL_COMPLETE_MARKER);
       }
       break;
     }

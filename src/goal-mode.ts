@@ -35,7 +35,7 @@ export type ParsedGoalCommand =
   | { kind: 'stop' }
   | { kind: 'empty' }
   | { kind: 'error'; message: string }
-  | { kind: 'start'; goal: string; options: GoalRunOptions };
+  | { kind: 'start'; goal: string; options: GoalRunOptions; fromLast?: boolean };
 
 export type GoalMarker = 'complete' | 'cancelled' | null;
 
@@ -485,6 +485,7 @@ export function parseGoalTokens(tokens: readonly string[]): ParsedGoalCommand {
   let maxCost: number | undefined;
   let maxTime: number | undefined;
   let verify: string | undefined;
+  let fromLast = false;
   const promptParts: string[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
@@ -498,6 +499,19 @@ export function parseGoalTokens(tokens: readonly string[]): ParsedGoalCommand {
     const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
     const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : undefined;
     const takeValue = (): string | undefined => (inlineValue !== undefined ? inlineValue : tokens[++i]);
+
+    if (flag === '--last') {
+      if (inlineValue !== undefined) {
+        return { kind: 'error', message: '--last does not take a value.' };
+      }
+      fromLast = true;
+      continue;
+    }
+
+    if (i === 0 && !fromLast && token.toLowerCase() === 'last') {
+      fromLast = true;
+      continue;
+    }
 
     if (flag === '--max-rounds' || flag === '--max-iterations') {
       const parsed = parseNonNegativeInt(flag, takeValue());
@@ -533,13 +547,14 @@ export function parseGoalTokens(tokens: readonly string[]): ParsedGoalCommand {
   }
 
   const goal = promptParts.join(' ').trim();
-  if (!goal) {
+  if (!goal && !fromLast) {
     return { kind: 'empty' };
   }
 
   return {
     kind: 'start',
     goal,
+    ...(fromLast ? { fromLast: true } : {}),
     options: {
       maxRounds,
       ...(maxCost !== undefined ? { maxCost } : {}),
@@ -547,6 +562,47 @@ export function parseGoalTokens(tokens: readonly string[]): ParsedGoalCommand {
       ...(verify !== undefined ? { verify } : {}),
     },
   };
+}
+
+/**
+ * Extract the verbatim text of the most recent non-empty assistant response.
+ */
+export function extractLastAssistantText(
+  messages: readonly { role?: string; type?: string; content: unknown }[],
+): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (!msg) continue;
+    const isAssistant = msg.role === 'assistant' || msg.type === 'assistant';
+    if (!isAssistant) continue;
+    let text = '';
+    if (typeof msg.content === 'string') {
+      text = msg.content.trim();
+    } else if (Array.isArray(msg.content)) {
+      text = msg.content
+        .map(block => {
+          if (typeof block === 'string') return block;
+          if (block && typeof block === 'object' && 'text' in block && typeof (block as { text?: unknown }).text === 'string') {
+            return (block as { text: string }).text;
+          }
+          return '';
+        })
+        .join('\n')
+        .trim();
+    }
+    if (text) return text;
+  }
+  return null;
+}
+
+/**
+ * Build a verbatim goal objective from the last assistant response, with an optional user addendum.
+ */
+export function resolveGoalFromLast(lastAssistantText: string, addendum?: string): string {
+  const base = lastAssistantText.trim();
+  const extra = addendum?.trim();
+  if (!extra) return base;
+  return `${base}\n\nAdditional instructions:\n${extra}`;
 }
 
 /**
@@ -678,6 +734,7 @@ export function formatGoalStartSummary(goal: string, options: GoalRunOptions): s
  */
 export const GOAL_REPL_USAGE = [
   'Usage: /goal <free-form goal> [--verify "<cmd>"] [--max-rounds N] [--max-cost USD] [--max-time SEC]',
+  '       /goal --last [additional instructions] [options]  (convert last assistant output verbatim into a goal)',
   'Example: /goal Refactor auth middleware and get all tests passing --verify "npm test" --max-cost 5',
   'Stop a running goal with /goal stop',
 ].join('\n');
