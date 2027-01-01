@@ -292,7 +292,7 @@ describe('Wave A: work mode wiring & action-first directive in runAgentImpl', ()
     const prepare = runTurnMock.mock.calls[0]?.[0]?.prepare as (req: { messages: LLMMessage[] }, index: number) => Promise<{ messages: LLMMessage[] }>;
     const prepared = await prepare({ messages: [] }, 1);
 
-    expect(prepared.messages.some(m => m.role === 'system' && typeof m.content === 'string' && m.content.includes('WORK mode: execute directly'))).toBe(true);
+    expect(prepared.messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('WORK mode: execute directly'))).toBe(true);
     expect(ctx.llmMessages.current.some(m => typeof m.content === 'string' && m.content.includes('WORK mode: execute directly'))).toBe(false);
 
     // Plan -> Work transition should use the handoff directive instead of the work directive
@@ -300,8 +300,8 @@ describe('Wave A: work mode wiring & action-first directive in runAgentImpl', ()
     await runAgentImpl(makeCtx({ mode: 'work' }), 'go');
     const handoffPrepare = runTurnMock.mock.calls[2]?.[0]?.prepare as (req: { messages: LLMMessage[] }, index: number) => Promise<{ messages: LLMMessage[] }>;
     const handoffPrepared = await handoffPrepare({ messages: [] }, 1);
-    expect(handoffPrepared.messages.some(m => m.role === 'system' && typeof m.content === 'string' && m.content.includes('switched from plan mode to work mode'))).toBe(true);
-    expect(handoffPrepared.messages.some(m => m.role === 'system' && typeof m.content === 'string' && m.content.includes('WORK mode: execute directly'))).toBe(false);
+    expect(handoffPrepared.messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('switched from plan mode to work mode'))).toBe(true);
+    expect(handoffPrepared.messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('WORK mode: execute directly'))).toBe(false);
   });
 
   it('scopes grounding rules and create_plan description for action-first execution', () => {
