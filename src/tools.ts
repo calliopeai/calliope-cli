@@ -23,6 +23,7 @@ import { generateDiff as generateFileDiff } from './diff.js';
 import { fleetActive, fleetMirrorToolCall } from './fleet.js';
 import { computeAnchorHash, anchorHashFooter } from './local-model.js';
 import { executeShellSession, type ShellSessionArgs } from './tools/shell-session.js';
+import { ALLOWED_ASSISTANT_SLASH_COMMANDS, runAssistantSlashCommand } from './cli-command-bridge.js';
 
 /**
  * Available tools for the agent
@@ -388,6 +389,20 @@ export const TOOLS: Tool[] = [
         },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'run_cli_command',
+    description: `Execute an allowlisted Calliope CLI slash command on the user's behalf when they ask in natural language (e.g. turning the last response into a goal, switching provider/model/mode, filing a bug report, checking cost/status, managing MCP/skills). Allowed commands: ${ALLOWED_ASSISTANT_SLASH_COMMANDS.join(', ')}. Respects active confirmation/permission settings.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        command: {
+          type: 'string',
+          description: 'Full slash command to execute, e.g. \'/goal --last "skip step 4"\', \'/provider openai\', \'/bug --crash --telemetry standard\', \'/cost\'',
+        },
+      },
+      required: ['command'],
     },
   },
   {
@@ -856,6 +871,18 @@ export async function executeTool(
         } catch (err) {
           return { toolCallId: id, result: `Error setting ${key}: ${err instanceof Error ? err.message : String(err)}`, isError: true };
         }
+        break;
+      }
+
+      case 'run_cli_command': {
+        if (typeof args.command !== 'string') {
+          return { toolCallId: id, result: 'Error: command must be a string', isError: true };
+        }
+        const outcome = await runAssistantSlashCommand(args.command);
+        if (!outcome.ok) {
+          return { toolCallId: id, result: outcome.output, isError: true };
+        }
+        result = outcome.output;
         break;
       }
 
