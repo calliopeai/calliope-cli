@@ -203,7 +203,7 @@ describe('plan-to-work approval injection (#231)', () => {
     (workCtx as { mode: string }).mode = 'work';
     await runAgentImpl(workCtx, 'go');
     const msgs = chatMock.mock.calls[0][1] as Array<{ role: string; content: string }>;
-    expect(msgs.some(m => m.role === 'system' && m.content.includes(APPROVAL_SNIPPET))).toBe(true);
+    expect(msgs.some(m => m.role === 'user' && m.content.includes(APPROVAL_SNIPPET))).toBe(true);
     // transient — not persisted into history
     expect(workCtx.llmMessages.current.some(m => typeof m.content === 'string' && m.content.includes(APPROVAL_SNIPPET))).toBe(false);
   });
