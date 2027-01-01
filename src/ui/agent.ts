@@ -271,7 +271,14 @@ export async function runAgentImpl(ctx: AgentContext, content: MessageContent): 
       } : undefined,
       client: 'terminal', sessionId, cwd: projectDir, provider: ctx.provider, model: ctx.model,
       preferenceSources: ctx.preferenceSources,
-      routing: { ...ctx.smartRoutingConfig, ...config.get('routing') },
+      routing: (() => {
+        const stored = config.get('routing');
+        const merged = { ...ctx.smartRoutingConfig, ...stored };
+        if (stored?.providerPool === undefined && ctx.smartRoutingConfig?.providerPool?.length === 0) {
+          delete (merged as { providerPool?: unknown }).providerPool;
+        }
+        return merged;
+      })(),
       onRoute: decision => {
         if (decision.selected) { provider = decision.selected.provider; model = decision.selected.model; }
         ctx.onRoute?.(decision);
