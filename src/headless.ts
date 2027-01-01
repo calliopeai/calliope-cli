@@ -766,7 +766,6 @@ async function run(options: HeadlessOptions, signal: AbortSignal | undefined, cl
           resolvedProvider === 'openai' ||
           resolvedProvider === 'google' ||
           resolvedProvider === 'openrouter' ||
-          resolvedProvider === 'xai' ||
           resolvedProvider === 'fireworks' ||
           resolvedProvider === 'cerebras' ||
           resolvedProvider === 'openai-compat'
