@@ -52,6 +52,7 @@ const BASE_SLASH_COMMANDS = [
   '/goal', '/goal stop',
   '/loop', '/loop stop',
   '/restore',
+  '/bug',
   '/debug',
 ];
 
@@ -251,6 +252,7 @@ export const COMMAND_DESCRIPTIONS: Record<string, string> = {
   '/goal stop': 'Cancel the active autonomous goal',
   '/loop': 'Start or stop an iterative agent loop',
   '/setup': 'Run interactive provider setup',
+  '/bug': 'File a redacted bug or crash report on GitHub',
   '/debug': 'Toggle debug logging',
   '/fleet': 'Coordinate with fleet channel agents',
   '/exit': 'Exit Calliope',
