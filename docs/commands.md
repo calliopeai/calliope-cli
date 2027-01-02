@@ -47,7 +47,8 @@ eligibility before switching for this session. The picker shows discovered
 capacity and estimated cost, with missing values marked unknown.
 ```
 /model
-/model claude-sonnet-4-6
+/model gemini-2.5-flash
+/model gpt-5.4
 ```
 
 ### `/provider [name|list]`
@@ -56,7 +57,8 @@ Switch provider, or list providers with local health. `/provider` opens the pick
 is supported. An incompatible choice leaves the prior selection intact.
 ```
 /provider
-/provider anthropic
+/provider google
+/provider openai
 /provider list
 ```
 
@@ -213,6 +215,25 @@ Show the cost-tracking summary. `/cost reset` clears the totals.
 /cost reset
 ```
 
+### `/goal ["<prompt>" | --last ["<addendum>"]]`
+Start an autonomous goal loop with verification, or convert the verbatim last
+assistant response into a goal with `/goal --last` (alias `/goal last`). You can
+append a short addendum to adjust the plan without retyping it:
+```
+/goal "Add unit tests for src/auth/ and verify all pass"
+/goal --last
+/goal --last "skip step 4 and run vitest at the end"
+```
+
+### `/bug [title] [--telemetry minimal|standard|full]`
+File a GitHub bug or crash report directly from the REPL with opt-in telemetry
+and automatic secret and home-path redaction. Global telemetry defaults can be
+configured via `/config` or overridden per submission.
+```
+/bug "Streaming error on custom proxy"
+/bug --telemetry standard
+```
+
 ### `/loop ["<prompt>" [--max-iterations N] [--completion-promise "text"] | stop]`
 Start an autonomous agent loop, or stop a running one. The loop runs until it
 satisfies the completion promise, reaches the iteration limit, or is stopped.
@@ -247,6 +268,9 @@ when fleet mode is enabled; with no argument, prints status. See [Fleet mode](./
 - `@filename`, `./path`, `/absolute/path` — reference files inline in a message.
 - `Tab` completes commands and paths. `Shift+Tab` cycles the mode. `Up`/`Down`
   navigate input history. `Ctrl+C` cancels the current operation.
+- Natural-language slash commands — ask Calliope in plain English to run allowlisted
+  REPL commands (for example, "turn your last plan into a goal and skip step 4" or
+  "switch to plan mode"), routed through the permission-gated `run_cli_command` tool.
 
 Session recovery: `/new` starts a separate session, `/sessions` lists saved
 sessions, and `/resume [id]` validates and restores a conversation for the
