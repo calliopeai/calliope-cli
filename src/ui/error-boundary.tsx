@@ -166,8 +166,9 @@ export function ErrorFallback({
         </Text>
       </Box>
 
-      <Box marginTop={1}>
+      <Box marginTop={1} flexDirection="column">
         <Text dimColor>If this persists, try: calliope --legacy</Text>
+        <Text dimColor>File a crash report: /bug --crash --telemetry standard (or --submit)</Text>
       </Box>
     </Box>
   );

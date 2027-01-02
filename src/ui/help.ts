@@ -83,7 +83,7 @@ function renderOverview(fleetEnabled: boolean): string {
     'System',
     '  /config [set <key> <value>]          View or update settings',
     '  /doctor [providers] · /defaults · /once  Diagnostics & model overrides',
-    '  /cost · /setup · /debug [on|off]     Spend summary, setup, debug logging',
+    '  /cost · /setup · /bug · /debug       Spend summary, setup, bug reports, debug logging',
   ];
 
   if (fleetEnabled) {
