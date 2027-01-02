@@ -22,19 +22,16 @@ with no Node.js required — see
 - **Focused command surface.** 23 commands, plus optional fleet mode. The [command reference](docs/commands.md) documents the available workflows and subcommands.
 - **Tested like infrastructure.** 3,500 tests, 93%+ line coverage with an enforced 90% floor.
 
-## What's new in 3.2
+## What's new in 3.20
 
-3.2 turns the provider foundation into a project workbench: live provider health and
-model discovery, `/doctor` diagnostics, health-aware routing, resumable sessions,
-stream-safe retries, and the `auto` permission mode are available from the same
-terminal and headless interfaces. It also adds reviewed orchestration with planner,
-worker and verifier roles, isolated execution, bounded retry/replan supervision,
-auditable artifacts, and a local Brain/KG for provenance-aware project memory.
+3.20 turns Calliope CLI into a fast, calm, model-agnostic coding workbench built for both interactive terminal sessions and long-horizon headless evaluations:
 
-The release includes native Bedrock reasoning preservation, Google's `@google/genai`
-adapter, expanded DeepSeek/Cerebras and OpenAI-compatible coverage, and real-wire
-provider evidence. See the [3.2.0 release notes](docs/releases/3.2.0.md) for the
-complete feature and validation details.
+- **Calm borderless TUI:** Clean, resize-safe output without heavy assistant boxes, with column-aligned Markdown tables and clean inline code formatting.
+- **Provider-neutral onboarding & routing:** Interactive setup and `auto` routing present Google, OpenAI, xAI, Anthropic, and Ollama without vendor lock-in, alongside custom `OPENAI_BASE_URL` / LiteLLM proxy discovery.
+- **Long-horizon reliability:** Silent internal SSE streaming in headless mode (eliminating idle HTTP drops on long reasoning turns), tokenizer-backed context compaction under pressure, and automatic self-healing for malformed tool calls across OpenAI and Google Gemini.
+- **Faster workflows:** `/goal --last` turns the verbatim last assistant response into an autonomous goal, the permission-gated `run_cli_command` tool lets you invoke slash commands in plain English, and `/bug` files privacy-first GitHub bug/crash reports with opt-in telemetry and automatic secret redaction.
+
+See the [3.20.1 release notes](docs/releases/3.20.1.md) for the full changelog.
 
 ## Quick start
 
@@ -51,6 +48,8 @@ Inside a session:
 /model list             see live-discovered models for your provider
 /defaults save          save the current provider/model for this project
 /scope add ../lib       widen file access deliberately
+/goal --last            turn the last assistant plan into an autonomous goal
+/bug                    file a redacted GitHub bug or crash report
 /compact                compress context when it grows
 /restore                list git checkpoints; /restore <path> to roll back
 /help                   everything else — it fits on one screen
@@ -129,17 +128,18 @@ One file, 16 keys. Credentials live in a per-provider map with environment-varia
 
 ```jsonc
 {
-  "defaultProvider": "anthropic",
+  "defaultProvider": "auto",
   "providers": {
-    "anthropic": { "apiKey": "sk-ant-..." },
-    "ollama":    { "baseUrl": "http://localhost:11434" }
+    "google": { "apiKey": "AIza..." },
+    "openai": { "apiKey": "sk-..." },
+    "ollama": { "baseUrl": "http://localhost:11434" }
   },
   "sandboxMode": "auto",
   "routing": { "enabled": false, "costSensitivity": 0.3 }
 }
 ```
 
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_BASE_URL`, and friends work as before. v2 configs migrate automatically on first run.
+`GOOGLE_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_BASE_URL`, and `OPENAI_BASE_URL` work as environment-variable fallbacks. v2 configs migrate automatically on first run.
 
 ### Colours
 
