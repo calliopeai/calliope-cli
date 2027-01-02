@@ -381,7 +381,7 @@ function responsesToolFrame(items: ResponsesOutputItem[], status: ResponsesAPIRe
   if (status === 'incomplete') return {
     finishReason: 'length', ...(calls.length ? { truncatedToolCalls: true } : {}),
   };
-  if (status !== 'completed') return { finishReason: 'error' };
+  if (status !== 'completed') return { finishReason: 'error', warnings: [`OpenAI Responses status=${status ?? 'unknown'}`] };
   try {
     const toolCalls = calls.map(item => {
       const args: unknown = typeof item.arguments === 'string' ? JSON.parse(item.arguments) : item.arguments;
@@ -621,6 +621,7 @@ export async function chatOpenAI(
     let content = '';
     let toolCallDeltas: Record<number, { id: string; name: string; arguments: string }> = {};
     let finishReason: 'stop' | 'tool_use' | 'length' | 'error' = 'stop';
+    let rawFinishReason: string | undefined;
     let usage: LLMResponse['usage'];
 
     let completed = false;
@@ -661,13 +662,17 @@ export async function chatOpenAI(
 
       finishReason = normalizeFinishReason(finishReason, toolCalls.length > 0);
 
+      const warnings: string[] = [];
+      if (!usage) warnings.push('Streaming usage was not reported; token and cost totals are incomplete.');
+      if (finishReason === 'error' && rawFinishReason) warnings.push(`OpenAI finish_reason=${rawFinishReason}`);
+
       return {
         content,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         finishReason,
         ...(truncatedToolCalls ? { truncatedToolCalls: true } : {}),
         usage,
-        warnings: usage ? undefined : ['Streaming usage was not reported; token and cost totals are incomplete.'],
+        warnings: warnings.length > 0 ? warnings : undefined,
       };
     };
     try {
@@ -719,7 +724,7 @@ export async function chatOpenAI(
         }
 
         // Track finish reason
-        if (choice.finish_reason) { finishReason = normalizeFinishReason(choice.finish_reason); completed = true; }
+        if (choice.finish_reason) { rawFinishReason = choice.finish_reason; finishReason = normalizeFinishReason(choice.finish_reason); completed = true; }
       }
 
       // The SDK's async iterator can end normally after an abort.

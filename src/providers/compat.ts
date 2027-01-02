@@ -346,6 +346,7 @@ export async function chatOpenAICompatible(
     let reasoningContent:string|undefined;
     let toolCallDeltas: Record<number, { id: string; name: string; arguments: string }> = {};
     let finishReason: 'stop' | 'tool_use' | 'length' | 'error' = 'stop';
+    let rawFinishReason: string | undefined;
     let usage: LLMResponse['usage'];
 
     let completed = false;
@@ -386,6 +387,10 @@ export async function chatOpenAICompatible(
 
       finishReason = normalizeFinishReason(finishReason, toolCalls.length > 0);
 
+      const warnings: string[] = [];
+      if (!usage) warnings.push('Streaming usage was not reported; token and cost totals are incomplete.');
+      if (finishReason === 'error' && rawFinishReason) warnings.push(`${provider} finish_reason=${rawFinishReason}`);
+
       return {
         content,
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
@@ -393,7 +398,7 @@ export async function chatOpenAICompatible(
         ...(truncatedToolCalls ? { truncatedToolCalls: true } : {}),
         usage,
         ...(reasoningContent===undefined?{}:{providerMetadata:{deepseek:{version:1,reasoningContent}}}),
-        warnings: usage ? undefined : ['Streaming usage was not reported; token and cost totals are incomplete.'],
+        warnings: warnings.length > 0 ? warnings : undefined,
       };
     };
     try {
@@ -446,7 +451,7 @@ export async function chatOpenAICompatible(
         }
 
         // Track finish reason
-        if (choice.finish_reason) { finishReason = normalizeFinishReason(choice.finish_reason); completed = true; }
+        if (choice.finish_reason) { rawFinishReason = choice.finish_reason; finishReason = normalizeFinishReason(choice.finish_reason); completed = true; }
       }
 
       // The SDK's async iterator can end normally after an abort.

@@ -401,7 +401,7 @@ async function chatGoogleGenAI(
       continue;
     }
     const parts: Array<Record<string, unknown>> = typeof m.content === 'string'
-      ? [{ text: m.content }]
+      ? (m.content ? [{ text: m.content }] : [])
       : m.content.map(part => part.type === 'text'
         ? { text: part.text }
         : { inlineData: { mimeType: part.mediaType, data: part.data } });
@@ -414,9 +414,16 @@ async function chatGoogleGenAI(
           ...(sig ? { thoughtSignature: sig } : {}),
         };
       });
-      contents.push({ role: 'model', parts: [...parts, ...callParts] });
+      const modelParts = [...parts, ...callParts];
+      contents.push({ role: 'model', parts: modelParts.length > 0 ? modelParts : [{ text: '' }] });
     } else {
-      contents.push({ role: 'user', parts });
+      const userParts = parts.length > 0 ? parts : [{ text: '' }];
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === 'user') {
+        prev.parts.push(...userParts);
+      } else {
+        contents.push({ role: 'user', parts: userParts });
+      }
     }
   }
   const declarations = tools.length > 0 ? [{ functionDeclarations: tools.map(t => ({
@@ -459,15 +466,28 @@ async function chatGoogleGenAI(
   const knownReasons=new Set<string>(Object.values(FinishReason));
   let finishReason: LLMResponse['finishReason'] = 'stop';
   let completed = false;
-  const normalized = (): LLMResponse => ({
-    content,
-    toolCalls: toolCalls.length ? toolCalls : undefined,
-    ...(Object.keys(thoughtSignatures).length ? { providerMetadata: { google: { thoughtSignatures } } } : {}),
-    finishReason: normalizeFinishReason(finishReason, toolCalls.length > 0),
-    usage: (limits?.bounded ? usageSeen : (inputTokens || outputTokens))
-      ? { inputTokens, outputTokens, ...(cachedTokens > 0 ? { cacheReadInputTokens: cachedTokens } : {}) }
-      : undefined,
-  });
+  const normalized = (): LLMResponse => {
+    const rawReason = terminalReason?.toLowerCase();
+    const isMalformedTool = rawReason === 'malformed_function_call'
+      || rawReason === 'unexpected_tool_call'
+      || rawReason === 'malformed_tool_use';
+    const finalFinishReason = normalizeFinishReason(finishReason, !isMalformedTool && toolCalls.length > 0);
+    return {
+      content,
+      toolCalls: !isMalformedTool && toolCalls.length ? toolCalls : undefined,
+      ...(Object.keys(thoughtSignatures).length && !isMalformedTool ? { providerMetadata: { google: { thoughtSignatures } } } : {}),
+      finishReason: finalFinishReason,
+      ...(isMalformedTool ? {
+        errorCode: 'invalid_tool_arguments' as const,
+        warnings: [`Google Gemini returned ${terminalReason}; no tools were executed.`],
+      } : finalFinishReason === 'error' && terminalReason ? {
+        warnings: [`Google Gemini finishReason=${terminalReason}`],
+      } : {}),
+      usage: (limits?.bounded ? usageSeen : (inputTokens || outputTokens))
+        ? { inputTokens, outputTokens, ...(cachedTokens > 0 ? { cacheReadInputTokens: cachedTokens } : {}) }
+        : undefined,
+    };
+  };
   const terminal = (chunk: any): boolean => (chunk.candidates || []).some((candidate: any) =>
     typeof candidate.finishReason === 'string' && !!candidate.finishReason && candidate.finishReason !== 'FINISH_REASON_UNSPECIFIED');
   const consume = (chunk: any) => {
