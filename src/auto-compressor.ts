@@ -9,7 +9,7 @@ import { ExecutionLimitError } from './execution/types.js';
 import { throwIfCancelled } from './cancellation.js';
 import { chat } from './providers/index.js';
 import { summarizeMessages, validateMessageHistory, findSafeSplitPoint } from './summarization.js';
-import { estimateInputTokens } from './context-tokens.js';
+import { estimateWindowTokens } from './context-window.js';
 import type { Message as LLMMessage, LLMProvider, Tool } from './types.js';
 
 // ============================================================================
@@ -110,6 +110,7 @@ const COMPRESSION_PROMPT = `You are a conversation summarizer. Compress the foll
 3. Commands executed and their outcomes
 4. Current task status and next steps
 5. Any errors encountered and how they were resolved
+6. Confirmed findings and completed checks from earlier summaries, including negative results. Distinguish pending work from completed work.
 
 Be concise but complete. Use bullet points. Do not lose important technical details like file paths, function names, or error messages.
 
@@ -140,7 +141,10 @@ export async function llmSummarize(
           }).join(', ')}]`
         : '';
       const prefix = m.role === 'user' ? 'User' : m.role === 'assistant' ? 'Assistant' : m.role === 'tool' ? 'Tool' : 'System';
-      return `${prefix}: ${content.slice(0, 2000)}${toolSummary}`;  // Cap per-message length
+      const limit = m.role === 'assistant' && content.startsWith('[Auto-compressed context — ') ? 4000 : 2000;
+      const excerpt = content.length <= limit ? content :
+        content.slice(0, limit / 2 - 3) + '...' + content.slice(-limit / 2);
+      return `${prefix}: ${excerpt}${toolSummary}`;
     }).join('\n\n');
 
     const emptyTools: Tool[] = [];
@@ -198,7 +202,7 @@ export function pruneStaleToolOutputs(
   const result = messages.map((m, idx) => {
     if (idx < cutoffIndex && m.role === 'tool' && typeof m.content === 'string' && m.content.length > PRUNE_TOOL_OUTPUT_THRESHOLD_CHARS) {
       prunedCount++;
-      const preview = m.content.slice(0, 200).replace(/\s+/g, ' ').trim();
+      const preview = (m.content.slice(0, 100) + '...' + m.content.slice(-100)).replace(/\s+/g, ' ').trim();
       return {
         ...m,
         content: `[Pruned prior tool output (${m.content.length} chars): ${preview}...]`,
@@ -222,7 +226,7 @@ export async function autoCompress(
   request?: CompressionRequest,
   tools: Tool[] = [],
 ): Promise<CompressionResult> {
-  const currentTokens = estimateInputTokens(messages, tools);
+  const currentTokens = estimateWindowTokens(provider, messages, tools);
   const status = getAutoCompressorStatus(currentTokens, contextLimit);
 
   // Not over threshold — no compression needed
@@ -250,7 +254,7 @@ export async function autoCompress(
 
   // Stage 1: try lightweight stale tool-output pruning before paying for full compaction
   const pruned = pruneStaleToolOutputs(messages, effectivePreserve);
-  const prunedTokens = pruned.prunedCount > 0 ? estimateInputTokens(pruned.messages, tools) : currentTokens;
+  const prunedTokens = pruned.prunedCount > 0 ? estimateWindowTokens(provider, pruned.messages, tools) : currentTokens;
   if (pruned.prunedCount > 0 && prunedTokens < currentTokens) {
     if (!getAutoCompressorStatus(prunedTokens, contextLimit).isAboveTriggerThreshold) {
       return {
@@ -264,9 +268,34 @@ export async function autoCompress(
     }
   }
 
+  // A long first task and a few large reads can fill the window before the
+  // usual ten-message pruning horizon. Try pruning earlier tool results before
+  // summarizing away the task. Keep the latest assistant/tool group intact.
+  if (contextLimit >= 2048 && effectivePreserve > 2) {
+    const roles = messages.filter(m => m.role !== 'system').map(m => m.role);
+    const recent = Math.max(2, roles.length - roles.lastIndexOf('assistant'));
+    if (recent < effectivePreserve) {
+      const lean = pruneStaleToolOutputs(messages, recent);
+      if (lean.prunedCount > pruned.prunedCount) {
+        const tokens = estimateWindowTokens(provider, lean.messages, tools);
+        if (tokens < currentTokens && !getAutoCompressorStatus(tokens, contextLimit).isAboveTriggerThreshold) {
+          return { compressed: true, method: 'heuristic', messages: lean.messages,
+            originalTokens: currentTokens, compressedTokens: tokens, summarizedCount: lean.prunedCount };
+        }
+      }
+    }
+  }
+
   const workingMessages = pruned.prunedCount > 0 && prunedTokens < currentTokens ? pruned.messages : messages;
   const systemMessages = workingMessages.filter(m => m.role === 'system');
   const nonSystem = workingMessages.filter(m => m.role !== 'system');
+  // A headless task can carry its output contract after thousands of characters
+  // of instructions. The summarizer sees only excerpts of long messages.
+  // Preserve the active request in its original role across tool-only turns.
+  const first = nonSystem[0];
+  const keepTask = first?.role === 'user' &&
+    typeof first.content === 'string' && first.content.length > 2000 &&
+    !nonSystem.slice(1).some(m => m.role === 'user');
   let preserveCount = Math.min(effectivePreserve, nonSystem.length);
   let splitIndex = findSafeSplitPoint(nonSystem, Math.max(0, nonSystem.length - preserveCount));
 
@@ -277,17 +306,48 @@ export async function autoCompress(
   while (
     contextLimit >= 2048 &&
     preserveCount > MIN_PRESERVE_FLOOR &&
-    estimateInputTokens([...systemMessages, ...nonSystem.slice(splitIndex)], tools) > status.targetTokens
+    estimateWindowTokens(provider, [...systemMessages, ...(keepTask && splitIndex > 0 ? [first] : []), ...nonSystem.slice(splitIndex)], tools) > status.targetTokens
   ) {
     const nextPreserve = Math.max(MIN_PRESERVE_FLOOR, Math.floor(preserveCount / 2));
     if (nextPreserve === preserveCount) break;
     const nextSplit = findSafeSplitPoint(nonSystem, Math.max(0, nonSystem.length - nextPreserve));
-    if (nextSplit <= splitIndex) break;
+    // Several candidate positions can lie inside the same parallel tool group.
     preserveCount = nextPreserve;
+    if (nextSplit <= splitIndex) continue;
     splitIndex = nextSplit;
   }
 
-  const toSummarize = nonSystem.slice(0, splitIndex);
+  // A single parallel read can itself exceed the window even after every
+  // previous turn is gone. Keep call IDs, both ends of large text results and
+  // the full task. Leave the original results in the journal.
+  function boundReads(input: LLMMessage[], bestEffort = false) {
+    let best: { messages: LLMMessage[]; tokens: number; count: number } | undefined;
+    for (const edge of [2000, 800, 250]) {
+      let count = 0;
+      const bounded = input.map(m => {
+        if (m.role !== 'tool' || typeof m.content !== 'string' || m.content.length <= edge * 2 + 160) return m;
+        count++;
+        return { ...m, content: m.content.slice(0, edge) +
+          `
+[Omitted ${m.content.length - edge * 2} characters for context. Re-read relevant ranges before deciding.]
+` +
+          m.content.slice(-edge) };
+      });
+      if (!count) break;
+      const tokens = estimateWindowTokens(provider, bounded, tools);
+      if (!best || tokens < best.tokens) best = { messages: bounded, tokens, count };
+      if (tokens < contextLimit * 0.85) return best;
+    }
+    return bestEffort ? best : undefined;
+  }
+  if (keepTask && currentTokens > contextLimit * 0.85) {
+    const bounded = boundReads(workingMessages);
+    if (bounded) {
+      return { compressed: true, method: 'heuristic', messages: bounded.messages, originalTokens: currentTokens,
+        compressedTokens: bounded.tokens, summarizedCount: bounded.count + pruned.prunedCount };
+    }
+  }
+  const toSummarize = nonSystem.slice(keepTask ? 1 : 0, splitIndex);
   const toKeep = nonSystem.slice(splitIndex);
 
   if (toSummarize.length === 0) {
@@ -339,13 +399,25 @@ export async function autoCompress(
   // pair across the keep boundary (e.g. a kept `tool` result whose assistant
   // `tool_use` was summarized away), which would 400 on the next provider call.
   // validateMessageHistory strips any such orphaned tool blocks before returning.
-  const compressed: LLMMessage[] = validateMessageHistory([
+  let compressed: LLMMessage[] = validateMessageHistory([
     ...systemMessages,
-    { role: 'system', content: `[Auto-compressed context — ${method} summary of ${toSummarize.length} messages]\n\n${summary}` },
+    ...(keepTask ? [first] : []),
+    // Progress belongs after the request so the next turn sees what is done.
+    // The next split naturally includes this assistant message in the summary.
+    { role: keepTask ? 'assistant' : 'system',
+      content: `[Auto-compressed context — ${method} summary of ${toSummarize.length} messages]\n\n${summary}` +
+        (keepTask ? '\n\nContinuing the original task. Use completed checks unless inputs changed. Follow the original output format.' : '') },
     ...toKeep,
   ]);
 
-  const compressedTokens = estimateInputTokens(compressed, tools);
+  let compressedTokens = estimateWindowTokens(provider, compressed, tools);
+  if (keepTask && compressedTokens > contextLimit * 0.85) {
+    const bounded = boundReads(compressed, true);
+    if (bounded && bounded.tokens < compressedTokens) {
+      compressed = bounded.messages;
+      compressedTokens = bounded.tokens;
+    }
+  }
   if (compressedTokens >= currentTokens) {
     if (pruned.prunedCount > 0 && prunedTokens < currentTokens) {
       return {
