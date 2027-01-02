@@ -28,9 +28,9 @@ provenance and SHA-256 before installing to
 curl -fsSL https://raw.githubusercontent.com/calliopeai/calliope-cli/main/install.sh | bash
 ```
 
-Historical binaries without attestations are refused. The 3.2 release remains blocked
-by provider evidence; see [release integrity](release-integrity.md) for prerequisites,
-preview artifacts and independent verification.
+Historical binaries without attestations are refused. Release binaries are published
+with Sigstore provenance attestations and signed SHA-256 checksums; see
+[release integrity](release-integrity.md) for independent verification.
 
 **Homebrew** (macOS, separate tap distribution):
 
@@ -61,8 +61,10 @@ calliope --setup
 ```
 
 The first time you run `calliope` with no configuration, the wizard starts
-automatically. If a provider API key is already in your environment (for example
-`ANTHROPIC_API_KEY`), Calliope uses it and skips the wizard. See
+automatically (presenting Google, OpenAI, xAI, Anthropic, and Ollama, plus all
+supported cloud and self-hosted backends). If a provider API key is already in
+your environment (for example `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`,
+or `ANTHROPIC_API_KEY`), Calliope uses it and skips the wizard. See
 [Providers](./providers.md) for every backend and
 [Configuration](./configuration.md) for keys and environment variables.
 
