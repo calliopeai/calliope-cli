@@ -67,3 +67,65 @@ it('counts tool arguments, text blocks and retained provider state under pressur
   expect(estimate(withCall)).toBeGreaterThan(estimate(base));
   expect(estimateContextUsage('anthropic', model, withCall, []).estimated).toBe(estimateInputTokens(withCall, []));
 });
+
+it('retains the sole long task and its final verdict contract across a tool-history summary', async () => {
+  const original: Message = { role: 'user', content: 'review instructions '.repeat(150) + 'REQUIRED_VERDICT' };
+  const history: Message[] = [original];
+  for (let i = 0; i < 12; i++) {
+    history.push({ role: 'assistant', content: 'checking', toolCalls: [{ id: String(i), name: 'read', arguments: {} }] });
+    history.push({ role: 'tool', toolCallId: String(i), content: 'observed '.repeat(170) });
+  }
+  configureAutoCompressor({ useLlm: false });
+  const result = await autoCompress(history, 8000, 'anthropic', model);
+  expect(result.compressed).toBe(true);
+  expect(result.messages.filter(m => m.role === 'user')).toEqual([original]);
+  expect(result.messages.slice(-2)).toEqual(history.slice(-2));
+  expect(result.compressedTokens).toBeLessThan(result.originalTokens);
+});
+
+it('bounds an oversized parallel read without losing the task, result IDs or final lines', async () => {
+  const task: Message = { role: 'user', content: 'instructions '.repeat(200) + 'VERDICT' };
+  const messages: Message[] = [task, { role: 'assistant', content: '',
+    toolCalls: ['a','b'].map(id => ({ id, name: 'read', arguments: {} })) },
+    ...['a','b'].map(toolCallId => ({ role: 'tool' as const, toolCallId, content: 'start' + 'z'.repeat(20000) + 'end' }))];
+  const result = await autoCompress(messages, 8000, 'anthropic', model);
+  expect(result.compressedTokens).toBeLessThan(6800);
+  expect(result.messages.slice(0, 2)).toEqual(messages.slice(0, 2));
+  expect(result.messages.slice(2).map(m => m.toolCallId)).toEqual(['a','b']);
+  expect(result.messages[2]?.content).toMatch(/^start.*\n\[Omitted .*\n.*end$/);
+  expect(messages[2]?.content).toHaveLength(20008);
+});
+
+it('rolls earlier summaries forward without multiplying system messages', async () => {
+  const rule: Message = { role: 'system', content: 'Keep the review read-only.' };
+  const original: Message = { role: 'user', content: 'instructions '.repeat(220) + 'VERDICT' };
+  let messages = [rule, original];
+  const summarize = vi.fn(async () => ({ content: 'Retain the earlier finding in the current report.', toolCalls: [] }));
+  for (let n = 0; n < 5; n++) {
+    messages.push(...Array.from({length: 12}, (): Message => ({role: 'assistant', content: 'notes '.repeat(200)})));
+    const result = await autoCompress(messages, 8000, 'anthropic', model, undefined, summarize);
+    expect(result.compressed).toBe(true);
+    messages = result.messages;
+    expect(messages.filter(m => m.role === 'system')).toEqual([rule]);
+    expect(messages[1]).toEqual(original);
+    expect(messages[2]?.role).toBe('assistant');
+    expect(messages.filter(m => String(m.content).startsWith('[Auto-compressed context'))).toHaveLength(1);
+    expect(messages[0]).toEqual(rule);
+    expect(messages.filter(m => m.role === 'user')).toEqual([original]);
+  }
+  expect(JSON.stringify(summarize.mock.calls[4])).toContain('earlier finding');
+});
+
+it('counts the preserved task when deciding how many recent tool groups will fit', async () => {
+  const task: Message = { role: 'user', content: 'task '.repeat(1920) };
+  const messages = [task];
+  for (let i = 0; i < 7; i++) {
+    messages.push({ role: 'assistant', content: 'check', toolCalls: [{ id: String(i), name: 'read', arguments: {} }] });
+    messages.push({ role: 'tool', toolCallId: String(i), content: 'observed '.repeat(210) });
+  }
+  const result = await autoCompress(messages, 8000, 'anthropic', model, undefined,
+    async () => ({ content: 'Previous checks completed successfully. No changes needed.', toolCalls: [] }));
+  expect(result.messages[0]).toEqual(task);
+  expect(result.messages.slice(-2)).toEqual(messages.slice(-2));
+  expect(result.compressedTokens).toBeLessThan(6800);
+});
