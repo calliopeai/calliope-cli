@@ -105,6 +105,7 @@
     "@google/genai": "^3.2.0",
     "@inquirer/prompts": "^10.0.3",
     "conf": "16.0.0",
+    "gpt-tokenizer": "4.1.2",
     "ink": "8.0.0",
     "jose": "6.3.1",
     "openai": "7.43.0",

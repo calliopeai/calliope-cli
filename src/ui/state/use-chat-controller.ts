@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from 'ink';
 import * as config from '../../config.js';
 import { selectProvider, ProviderUnavailableError } from '../../providers/index.js';
+import { registerCliCommandRunner } from '../../cli-command-bridge.js';
 import { DEFAULT_MODELS } from '../../types.js';
 import { getSystemPromptForProvider } from '../../local-model.js';
 import type { Message as LLMMessage, LLMProvider, Mode, MessageContent } from '../../types.js';
@@ -424,6 +425,33 @@ export function useChatController(initial?: ModelPreference, skipPermissions = t
       if (!isCancellation(error)) addMessage('error', error instanceof Error ? error.message : 'Command failed');
     }
   }, [addMessage, setIsProcessing]);
+
+  // Register the interactive REPL slash-command runner so the assistant's
+  // `run_cli_command` tool can wire up allowlisted commands (e.g. `/goal --last`,
+  // `/bug`, `/provider`, `/mcp`, `/skills`) when users ask in free-form language.
+  useEffect(() => {
+    return registerCliCommandRunner(async (cmd: string) => {
+      const captured: string[] = [];
+      const baseCtx = buildCommandContextRef.current();
+      const captureCtx = {
+        ...baseCtx,
+        isProcessing: false,
+        addMessage: (type: Parameters<typeof baseCtx.addMessage>[0], content: string) => {
+          captured.push(content);
+          baseCtx.addMessage(type, content);
+        },
+      };
+      if (/^\/goal(?:\s|$)/i.test(cmd) && !/^\/goal\s+stop$/i.test(cmd.trim())) {
+        // Defer starting a new goal loop until the current tool turn completes.
+        setTimeout(() => {
+          void handleCommand(cmd, { ...buildCommandContextRef.current(), isProcessing: false });
+        }, 50);
+        return { ok: true, output: `Scheduled ${cmd} to start immediately after this turn.` };
+      }
+      await handleCommand(cmd, captureCtx);
+      return { ok: true, output: captured.join('\n') || `Executed ${cmd}.` };
+    });
+  }, []);
 
   // -- Submit (routing) -----------------------------------------------------
   // The input-widget concerns (history, clearing) live in InputRegion; this is

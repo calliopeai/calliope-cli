@@ -448,8 +448,12 @@ export async function chat(
         throw new ProviderRefusalError();
       }
       await settle(response.finishReason === 'error' ? 'error' : 'success', response.usage);
-      if (stream && response.finishReason === 'error' && response.errorCode !== 'invalid_tool_arguments')
-        throw new StreamProtocolError('Provider returned an unsuccessful stream completion.');
+      if (stream && response.finishReason === 'error' && response.errorCode !== 'invalid_tool_arguments') {
+        const detail = response.warnings?.find(w => w.trim().length > 0);
+        throw new StreamProtocolError(detail
+          ? `Provider returned an unsuccessful stream completion (${detail}).`
+          : 'Provider returned an unsuccessful stream completion.');
+      }
       finishStream(response.finishReason === 'error' ? 'failed' : 'completed');
       await cancellable(assertAcknowledgements(), options?.signal);
       const usage = response.usage;
