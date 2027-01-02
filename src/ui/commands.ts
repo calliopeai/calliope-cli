@@ -36,6 +36,14 @@ import type { Session } from '../storage.js';
 import type { UIMessage, SessionStats, ThinkingState, ConversationSnapshot } from './types.js';
 import { formatHelp, suggestSimilarCommands } from './help.js';
 import {
+  BUG_REPL_USAGE,
+  buildBugReportIssue,
+  parseBugCommand,
+  submitBugReportViaGh,
+  type BugTelemetryLevel,
+} from '../bug-report.js';
+import { getVersion } from '../version-check.js';
+import {
   GOAL_COMPLETE_MARKER,
   GOAL_REPL_USAGE,
   extractLastAssistantText,
@@ -101,6 +109,7 @@ export const COMMAND_NAMES = [
   '/goal',
   '/loop',
   '/restore',
+  '/bug',
   '/debug',
   '/fleet',
 ] as const;
@@ -678,6 +687,68 @@ Available keys:
         }
       } else {
         ctx.addMessage('system', `Config: ${config.getConfigPath()}\nProviders: ${config.getConfiguredProviders().join(', ') || 'none'}\npermissionMode: ${config.get('permissionMode')}\nmaxIterations: ${config.get('maxIterations')}\nsessionLogLimit: ${formatSessionLogLimit(config.get('sessionLogLimit'))} (set > 0 to cap)\n\nChange a setting with /config set <key> <value>`);
+      }
+      break;
+    }
+
+    case '/bug': {
+      const rawBugArgs = cmd.trim().slice(parts[0]!.length).trim();
+      const defaultTelemetry = (config.get('bugReportTelemetry') as BugTelemetryLevel | undefined) || 'minimal';
+      const parsed = parseBugCommand(rawBugArgs, defaultTelemetry);
+
+      if (parsed.kind === 'error') {
+        ctx.addMessage('error', parsed.message || 'Invalid /bug arguments.');
+        break;
+      }
+
+      if (parsed.kind === 'usage') {
+        ctx.addMessage('system', `${BUG_REPL_USAGE}\n\nCurrent global default telemetry: ${defaultTelemetry}`);
+        break;
+      }
+
+      if (parsed.kind === 'config' && parsed.level) {
+        config.set('bugReportTelemetry', parsed.level);
+        ctx.addMessage('system', `Global bug report telemetry set to "${parsed.level}". Override per report with --telemetry <minimal|standard|full>.`);
+        break;
+      }
+
+      const recentErrors = ctx.messages
+        .filter(m => m.type === 'error')
+        .map(m => m.content);
+      const recentTools = ctx.messages
+        .filter(m => m.type === 'tool')
+        .map(m => m.content);
+
+      const issue = buildBugReportIssue({
+        version: getVersion(),
+        provider: ctx.actualProvider,
+        model: ctx.actualModel,
+        mode: ctx.mode,
+        telemetry: parsed.level || defaultTelemetry,
+        crash: parsed.crash,
+        title: parsed.title || 'Bug report',
+        stats: {
+          inputTokens: ctx.stats.inputTokens,
+          outputTokens: ctx.stats.outputTokens,
+          cost: ctx.stats.cost,
+          messageCount: ctx.messages.length,
+        },
+        recentErrors,
+        recentTools,
+      });
+
+      if (parsed.submit) {
+        const result = submitBugReportViaGh(issue);
+        if (result.ok) {
+          ctx.addMessage('system', `Filed GitHub issue: ${result.issueUrl}`);
+        } else {
+          ctx.addMessage('system', `Could not file via \`gh\` (${result.error}).\n\nOpen this pre-filled link to submit:\n${issue.url}`);
+        }
+      } else {
+        ctx.addMessage(
+          'system',
+          `Bug report preview (telemetry: ${parsed.level || defaultTelemetry}):\n\nTitle: ${issue.title}\n\n${issue.body}\n\nSubmit directly with:\n  /bug ${rawBugArgs} --submit\n\nOr open pre-filled GitHub issue:\n${issue.url}`,
+        );
       }
       break;
     }
