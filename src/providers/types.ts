@@ -5,7 +5,7 @@
  */
 
 import { getModelContextLimit, getModelMaxOutput } from '../model-detection.js';
-import { estimateInputTokens } from '../context-tokens.js';
+import { estimateWindowTokens } from '../context-window.js';
 import { ExecutionLimitError } from '../execution/types.js';
 export { estimateInputTokens } from '../context-tokens.js';
 import type { Message, Tool, LLMResponse, LLMProvider, TextContent } from '../types.js';
@@ -133,7 +133,7 @@ export function calculateMaxTokens(
   streaming = true
 ): number {
   const contextLimit = getModelContextLimit(provider, model);
-  const estimatedInput = estimateInputTokens(messages, tools);
+  const estimatedInput = estimateWindowTokens(provider, messages, tools);
   // Use percentage-based buffer with minimum floor
   // A fixed floor must not consume an entire small, positively discovered window.
   const buffer = Math.min(Math.floor(contextLimit * 0.2), Math.max(CONTEXT_BUFFER_MIN, Math.ceil(contextLimit * CONTEXT_BUFFER_PERCENT)));
@@ -193,7 +193,7 @@ export function estimateContextUsage(
   messages: Message[],
   tools: Tool[]
 ): { estimated: number; limit: number; percent: number; needsSummarization: boolean } {
-  const estimated = estimateInputTokens(messages, tools);
+  const estimated = estimateWindowTokens(provider, messages, tools);
   const limit = getModelContextLimit(provider, model);
   const percent = Math.round((estimated / limit) * 100);
   return {

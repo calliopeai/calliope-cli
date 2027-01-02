@@ -205,6 +205,12 @@ ollama, bedrock, mistral, openrouter, together, groq, …).
 - **Capabilities drive limits.** Context window and max-output come from the
   models API per model — never a global constant. `calculateMaxTokens` and the
   summarization/compaction thresholds must read the discovered values.
+- **Context pressure.** Large direct OpenAI text requests use a local
+  o200k_base estimate with a framing allowance for compaction and output sizing.
+  Quotes keep the conservative character estimate. Custom endpoints and image
+  requests keep that estimate for context sizing too. Before summarizing a short
+  history, try pruning earlier long tool results while retaining the latest
+  assistant call and its results.
 - **Tier + pricing** (fast/balanced/smart, $/MTok) are not in the models API.
   Resolve them from capabilities + a small, documented fallback table; treat that
   table as the single place a stale value could live, and keep it minimal.

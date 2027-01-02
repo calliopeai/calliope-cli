@@ -9,7 +9,7 @@ import { ExecutionLimitError } from './execution/types.js';
 import { throwIfCancelled } from './cancellation.js';
 import { chat } from './providers/index.js';
 import { summarizeMessages, validateMessageHistory, findSafeSplitPoint } from './summarization.js';
-import { estimateInputTokens } from './context-tokens.js';
+import { estimateWindowTokens } from './context-window.js';
 import type { Message as LLMMessage, LLMProvider, Tool } from './types.js';
 
 // ============================================================================
@@ -222,7 +222,7 @@ export async function autoCompress(
   request?: CompressionRequest,
   tools: Tool[] = [],
 ): Promise<CompressionResult> {
-  const currentTokens = estimateInputTokens(messages, tools);
+  const currentTokens = estimateWindowTokens(provider, messages, tools);
   const status = getAutoCompressorStatus(currentTokens, contextLimit);
 
   // Not over threshold — no compression needed
@@ -250,7 +250,7 @@ export async function autoCompress(
 
   // Stage 1: try lightweight stale tool-output pruning before paying for full compaction
   const pruned = pruneStaleToolOutputs(messages, effectivePreserve);
-  const prunedTokens = pruned.prunedCount > 0 ? estimateInputTokens(pruned.messages, tools) : currentTokens;
+  const prunedTokens = pruned.prunedCount > 0 ? estimateWindowTokens(provider, pruned.messages, tools) : currentTokens;
   if (pruned.prunedCount > 0 && prunedTokens < currentTokens) {
     if (!getAutoCompressorStatus(prunedTokens, contextLimit).isAboveTriggerThreshold) {
       return {
@@ -261,6 +261,24 @@ export async function autoCompress(
         compressedTokens: prunedTokens,
         summarizedCount: pruned.prunedCount,
       };
+    }
+  }
+
+  // A long first task and a few large reads can fill the window before the
+  // usual ten-message pruning horizon. Try pruning earlier tool results before
+  // summarizing away the task. Keep the latest assistant/tool group intact.
+  if (contextLimit >= 2048 && effectivePreserve > 2) {
+    const roles = messages.filter(m => m.role !== 'system').map(m => m.role);
+    const recent = Math.max(2, roles.length - roles.lastIndexOf('assistant'));
+    if (recent < effectivePreserve) {
+      const lean = pruneStaleToolOutputs(messages, recent);
+      if (lean.prunedCount > pruned.prunedCount) {
+        const tokens = estimateWindowTokens(provider, lean.messages, tools);
+        if (tokens < currentTokens && !getAutoCompressorStatus(tokens, contextLimit).isAboveTriggerThreshold) {
+          return { compressed: true, method: 'heuristic', messages: lean.messages,
+            originalTokens: currentTokens, compressedTokens: tokens, summarizedCount: lean.prunedCount };
+        }
+      }
     }
   }
 
@@ -277,7 +295,7 @@ export async function autoCompress(
   while (
     contextLimit >= 2048 &&
     preserveCount > MIN_PRESERVE_FLOOR &&
-    estimateInputTokens([...systemMessages, ...nonSystem.slice(splitIndex)], tools) > status.targetTokens
+    estimateWindowTokens(provider, [...systemMessages, ...nonSystem.slice(splitIndex)], tools) > status.targetTokens
   ) {
     const nextPreserve = Math.max(MIN_PRESERVE_FLOOR, Math.floor(preserveCount / 2));
     if (nextPreserve === preserveCount) break;
@@ -345,7 +363,7 @@ export async function autoCompress(
     ...toKeep,
   ]);
 
-  const compressedTokens = estimateInputTokens(compressed, tools);
+  const compressedTokens = estimateWindowTokens(provider, compressed, tools);
   if (compressedTokens >= currentTokens) {
     if (pruned.prunedCount > 0 && prunedTokens < currentTokens) {
       return {
