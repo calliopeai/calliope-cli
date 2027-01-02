@@ -91,7 +91,7 @@ describe('chatGoogleGenAI stream error recovery and message normalization', () =
     expect(res.warnings?.[0]).toContain('Google Gemini finishReason=SAFETY');
   });
 
-  it('merges trailing user message after tool functionResponse and omits empty assistant text before toolCalls', async () => {
+  it('merges trailing user message after tool functionResponse to preserve role alternation', async () => {
     generateContentStreamMock.mockResolvedValueOnce(streamOf([
       {
         candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'done' }] } }],
@@ -124,6 +124,7 @@ describe('chatGoogleGenAI stream error recovery and message normalization', () =
     expect(req.contents[0].role).toBe('user');
     expect(req.contents[1].role).toBe('model');
     expect(req.contents[1].parts).toEqual([
+      { text: '' },
       { functionCall: { name: 'configure', args: { key: 'sandboxMode', value: 'auto' } } },
     ]);
     expect(req.contents[2].role).toBe('user');
